@@ -1,0 +1,314 @@
+package com.whale.vpad;
+
+import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/**
+ * 运行在 root（或拥有 /dev/uhid 权限的 shell）环境下的核心服务。
+ *
+ * 启动方式（由 App 通过 su 拉起，或电脑上 adb 执行）：
+ *   CLASSPATH=<apk路径> app_process /system/bin com.whale.vpad.PadServer <appUid> <token> <port>
+ *
+ * 职责：
+ *   1. 打开 /dev/uhid，用 UHID_CREATE2 创建一个 VID=045E PID=028E 的 Xbox 360 手柄；
+ *   2. 监听本机 TCP 127.0.0.1:<port>，校验 token 后接收 App 发来的轴/按键状态；
+ *   3. 每个状态变化用 UHID_INPUT2 写一份 13 字节的 HID 输入报告。
+ *
+ * 协议（App -> 服务，TCP 流）：
+ *   App 先 writeUTF(token)，服务回 1 字节握手（1=虚拟手柄已就绪，0=失败）；
+ *   cmd=1: [1][id:byte 0=左摇杆/1=右摇杆][x:short][y:short]
+ *   cmd=2: [2][bit:byte][down:byte]
+ *   cmd=3: 停止（释放并退出）
+ */
+public class PadServer {
+    private static final int UHID_CREATE2 = 11;
+    private static final int UHID_INPUT2 = 12;
+    private static final int REPORT_LEN = 13;
+
+    /** Xbox 360 手柄 HID 报告描述符（97 字节）。 */
+    private static final int[] DESC = {
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x05, 0x09,
+        0x19, 0x01, 0x29, 0x0F, 0x15, 0x00, 0x25, 0x01,
+        0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x75, 0x01,
+        0x95, 0x01, 0x81, 0x03, 0x05, 0x01, 0x09, 0x39,
+        0x15, 0x01, 0x25, 0x08, 0x35, 0x00, 0x46, 0x3B,
+        0x01, 0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81,
+        0x42, 0x65, 0x00, 0x75, 0x04, 0x95, 0x01, 0x81,
+        0x03, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09,
+        0x33, 0x09, 0x34, 0x16, 0x00, 0x80, 0x26, 0xFF,
+        0x7F, 0x75, 0x10, 0x95, 0x04, 0x81, 0x02, 0x09,
+        0x32, 0x09, 0x35, 0x15, 0x00, 0x26, 0xFF, 0x00,
+        0x75, 0x08, 0x95, 0x02, 0x81, 0x02, 0xC0
+    };
+
+    private static volatile FileDescriptor ufd;
+    private static volatile boolean uhidOk = false;
+    private static final Object LOCK = new Object();
+    private static int buttons = 0;           // 15 个按钮位
+    private static final int[] AX = new int[4]; // X, Y, RX, RY：-32767..32767
+
+    public static void main(String[] args) {
+        String token = args.length > 1 ? args[1] : "vpad";
+        int port = args.length > 2 ? Integer.parseInt(args[2]) : 47832;
+
+        killOld();
+        uhidCreate();
+        startWatchdog();
+
+        ServerSocket ss = null;
+        for (int attempt = 0; attempt < 6 && ss == null; attempt++) {
+            try {
+                ServerSocket s = new ServerSocket();
+                s.setReuseAddress(true);
+                s.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 4);
+                ss = s;
+            } catch (Exception e) {
+                log("tcp bind failed (try " + attempt + "): " + e);
+                try { Thread.sleep(400); } catch (Exception ignored) { /* ignore */ }
+            }
+        }
+        if (ss == null) {
+            log("give up: port " + port + " busy");
+            System.exit(1);
+        }
+        log("pad server ready, uhid=" + uhidOk);
+        while (true) {
+            try {
+                Socket c = ss.accept();
+                handle(c, token);
+            } catch (Exception e) {
+                log("accept/handle error: " + e);
+                try { Thread.sleep(200); } catch (Exception ignored) { /* ignore */ }
+            }
+        }
+    }
+
+    private static volatile boolean clientSeen = false;   // 是否有客户端成功握手过
+    private static long bornAt = 0;
+
+    /**
+     * 看门狗：本进程独立于应用存活（游戏前台期间常驻）。应用主进程被系统后台清理杀掉时，
+     * 用自身权限执行 am 把悬浮层服务重新拉起，悬浮手柄即可自动恢复。
+     * 同时兜底自毁：应用已死且从未有客户端连接（游离残留）时退出，避免虚拟手柄常驻系统。
+     */
+    private static void startWatchdog() {
+        bornAt = SystemClock.elapsedRealtime();
+        Thread wd = new Thread(new Runnable() {
+            @Override public void run() {
+                while (true) {
+                    try { Thread.sleep(3000); } catch (Exception e) { return; }
+                    boolean alive = appAlive();
+                    if (!alive && !clientSeen
+                            && SystemClock.elapsedRealtime() - bornAt > 10000) {
+                        log("watchdog: app gone and never used, exiting");
+                        System.exit(0);
+                    }
+                    if (alive) continue;
+                    try {
+                        Process p = Runtime.getRuntime().exec(new String[]{
+                                "am", "start-foreground-service", "-n",
+                                "com.whale.vpad/.OverlayService"});
+                        p.waitFor();
+                        log("watchdog: app died, OverlayService relaunched");
+                        Thread.sleep(5000);   // 拉起后歇一会，避免连续猛拉
+                    } catch (Throwable t) {
+                        log("watchdog: " + t);
+                    }
+                }
+            }
+        }, "vpad-watchdog");
+        wd.setDaemon(true);
+        wd.start();
+    }
+
+    /** 遍历 /proc 判断应用主进程是否存活（排除本进程——本进程 cmdline 同样含包名）；判断不了时按存活处理。 */
+    private static boolean appAlive() {
+        int me = android.os.Process.myPid();
+        java.io.File[] dirs = new java.io.File("/proc").listFiles();
+        if (dirs == null) return true;
+        for (java.io.File d : dirs) {
+            String n = d.getName();
+            boolean num = true;
+            for (int i = 0; i < n.length(); i++) {
+                char ch = n.charAt(i);
+                if (ch < '0' || ch > '9') { num = false; break; }
+            }
+            if (!num) continue;
+            int pid = 0;
+            try { pid = Integer.parseInt(n); } catch (Exception e) { continue; }
+            if (pid == me) continue;   // 排除自身（cmdline 含 com.whale.vpad.PadServer）
+            java.io.BufferedReader r = null;
+            try {
+                r = new java.io.BufferedReader(new java.io.FileReader(new java.io.File(d, "cmdline")));
+                String c = r.readLine();
+                if (c != null && c.contains("com.whale.vpad")
+                        && !c.contains("app_process") && !c.contains("PadServer")) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+                // 无权限读取的进程跳过
+            } finally {
+                try { if (r != null) r.close(); } catch (Exception ignored) { }
+            }
+        }
+        return false;
+    }
+
+    /** 结束旧的同名服务进程，避免两个进程同时占用 /dev/uhid 或端口。 */
+    private static void killOld() {
+        try {
+            String full = PadServer.class.getName();
+            String pat = full.substring(0, full.length() - 1) + "[r]";
+            String me = String.valueOf(android.os.Process.myPid());
+            String cmd = "for p in $(pgrep -f '" + pat + "'); do [ \"$p\" != \"" + me + "\" ] && kill -9 $p 2>/dev/null; done; true";
+            Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd});
+            p.waitFor();
+            Thread.sleep(250);
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    private static void uhidCreate() {
+        try {
+            FileDescriptor fd = Os.open("/dev/uhid", OsConstants.O_RDWR, 0);
+            byte[] desc = new byte[DESC.length];
+            for (int i = 0; i < DESC.length; i++) desc[i] = (byte) DESC[i];
+
+            ByteBuffer b = ByteBuffer.allocate(4 + 128 + 64 + 64 + 2 + 2 + 16 + desc.length)
+                    .order(ByteOrder.LITTLE_ENDIAN);
+            b.putInt(UHID_CREATE2);
+            b.put("Xbox 360 Controller".getBytes());
+            b.position(4 + 128);          // phys[64] 留空
+            b.position(4 + 128 + 64);     // uniq[64] 留空
+            b.position(4 + 128 + 64 + 64);
+            b.putShort((short) desc.length); // rd_size
+            b.putShort((short) 3);           // bus = BUS_USB
+            b.putInt(0x045e);                // vendor
+            b.putInt(0x028e);                // product
+            b.putInt(0x0110);                // version
+            b.putInt(0);                     // country
+            b.put(desc);
+            Os.write(fd, b.array(), 0, b.position());
+            ufd = fd;
+            uhidOk = true;
+
+            // 内核会向创建者回发 UHID_START/OUTPUT 等事件，必须持续读取，否则队列会满
+            Thread rd = new Thread(new Runnable() {
+                @Override public void run() {
+                    byte[] buf = new byte[4380];
+                    try {
+                        while (true) {
+                            if (Os.read(ufd, buf, 0, buf.length) < 0) break;
+                        }
+                    } catch (Exception e) { /* 设备被销毁时退出 */ }
+                }
+            }, "uhid-read");
+            rd.setDaemon(true);
+            rd.start();
+            Thread.sleep(300);
+        } catch (Throwable t) {
+            uhidOk = false;
+            log("uhid create failed: " + t);
+        }
+    }
+
+    private static void send() {
+        FileDescriptor fd = ufd;
+        if (fd == null || !uhidOk) return;
+        synchronized (LOCK) {
+            try {
+                ByteBuffer b = ByteBuffer.allocate(4 + 2 + REPORT_LEN).order(ByteOrder.LITTLE_ENDIAN);
+                b.putInt(UHID_INPUT2);
+                b.putShort((short) REPORT_LEN);
+                b.putShort((short) (buttons & 0x7FFF)); // 15 个按钮
+                b.put((byte) 0);                        // hat 置中
+                for (int i = 0; i < 4; i++) b.putShort((short) AX[i]);
+                b.put((byte) 0);                        // LT
+                b.put((byte) 0);                        // RT
+                Os.write(fd, b.array(), 0, b.position());
+            } catch (Exception e) {
+                uhidOk = false;
+            }
+        }
+    }
+
+    private static void resetInput() {
+        synchronized (LOCK) {
+            buttons = 0;
+            for (int i = 0; i < 4; i++) AX[i] = 0;
+        }
+    }
+
+    private static void handle(Socket c, String token) {
+        boolean authed = false;
+        try {
+            c.setTcpNoDelay(true);
+            DataInputStream in = new DataInputStream(c.getInputStream());
+            DataOutputStream out = new DataOutputStream(c.getOutputStream());
+            String tk = in.readUTF();
+            if (!token.equals(tk)) {
+                return;
+            }
+            out.writeByte(uhidOk ? 1 : 0);
+            out.flush();
+            authed = true;
+            clientSeen = true;
+            while (true) {
+                int cmd = in.read();
+                if (cmd < 0) break;
+                if (cmd == 1) {
+                    int id = in.read();
+                    int x = in.readShort();
+                    int y = in.readShort();
+                    synchronized (LOCK) {
+                        if (id == 0) {
+                            AX[0] = x;
+                            AX[1] = y;
+                        } else {
+                            AX[2] = x;
+                            AX[3] = y;
+                        }
+                    }
+                    send();
+                } else if (cmd == 2) {
+                    int bit = in.read();
+                    int down = in.read();
+                    synchronized (LOCK) {
+                        if (down != 0) buttons |= (1 << bit);
+                        else buttons &= ~(1 << bit);
+                    }
+                    send();
+                } else if (cmd == 3) {
+                    resetInput();
+                    send();
+                    System.exit(0);
+                } else {
+                    // 未知指令，忽略
+                }
+            }
+        } catch (Exception e) {
+            log("client error: " + e);
+        } finally {
+            if (authed) {
+                resetInput();
+                send();
+            }
+            try { c.close(); } catch (Exception e) { /* ignore */ }
+        }
+    }
+
+    private static void log(String s) {
+        try { System.out.println("[PadServer] " + s); } catch (Throwable t) { /* ignore */ }
+    }
+}

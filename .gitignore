@@ -1,0 +1,16 @@
+# 构建产物（保留成品 APK 方便直接下载）
+build/
+*.apk
+!VirtualPad.apk
+VirtualPad.apk.idsig
+
+# 签名密钥（含密码，严禁入库）
+vpad.jks
+*.jks
+*.keystore
+
+# 本地构建缓存
+.build/
+.gradle/
+.idea/
+*.iml

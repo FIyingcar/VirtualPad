@@ -1,0 +1,63 @@
+package com.whale.vpad;
+
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.lang.reflect.Method;
+
+import rikka.shizuku.Shizuku;
+
+/** 通过 Shizuku 以 shell/root 身份拉起核心服务进程（PadServer）。 */
+public final class Core {
+    private Core() {}
+
+    private static final String TAG = "vpad";
+    private static Process proc;
+    private static long lastTry = 0;
+
+    public static synchronized void start(Context c) {
+        lastTry = 0;
+        ensureStarted(c);
+    }
+
+    /** 核心服务未连接时尝试拉起（4 秒内不重复尝试）。 */
+    public static synchronized void ensureStarted(Context c) {
+        if (Injector.isConnected()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastTry < 4000) return;
+        lastTry = now;
+        try {
+            if (!Shizuku.pingBinder()) return;
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return;
+            launch(c);
+        } catch (Throwable t) {
+            Log.w(TAG, "core ensureStarted: " + t);
+        }
+    }
+
+    private static void launch(Context c) throws Exception {
+        String apk = c.getApplicationInfo().sourceDir;
+        int uid = android.os.Process.myUid();
+        String bin = "/system/bin/app_process /system/bin com.whale.vpad.PadServer "
+                + uid + " " + Prefs.token(c) + " " + Injector.PORT;
+        int sUid = -1;
+        try { sUid = Shizuku.getUid(); } catch (Throwable t) { /* ignore */ }
+        String[] cmd;
+        if (sUid == 0) {
+            // Shizuku 以 root 运行：直接以 root 起（保持前台，进程随 Shizuku 远程进程存活）
+            cmd = new String[]{"/system/bin/sh", "-c",
+                    "CLASSPATH=" + apk + " " + bin + " >/data/local/tmp/vpad.log 2>&1"};
+        } else {
+            // Shizuku 以 shell 运行：经 su 提权
+            cmd = new String[]{"/system/bin/sh", "-c",
+                    "exec /system/bin/su -c \"CLASSPATH=" + apk + " " + bin + "\""};
+        }
+        Method m = Shizuku.class.getDeclaredMethod("newProcess",
+                String[].class, String[].class, String.class);
+        m.setAccessible(true);
+        proc = (Process) m.invoke(null, cmd, null, "/");
+        Log.i(TAG, "core launched via shizuku(uid=" + sUid + ")");
+    }
+}

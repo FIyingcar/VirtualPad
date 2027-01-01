@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 摇杆底盘 -->
+    <path
+        android:fillColor="#1F4FC3F7"
+        android:pathData="M54,54 m-29,0 a29,29 0 1,1 58,0 a29,29 0 1,1 -58,0" />
+
+    <!-- 外环 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#4FC3F7"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,54 m-24,0 a24,24 0 1,1 48,0 a24,24 0 1,1 -48,0" />
+
+    <!-- 内圈虚线感圆环 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#669AD9FF"
+        android:strokeWidth="2"
+        android:pathData="M54,54 m-12,0 a12,12 0 1,1 24,0 a12,12 0 1,1 -24,0" />
+
+    <!-- 摇杆帽 -->
+    <path
+        android:fillColor="#E1F5FE"
+        android:pathData="M54,54 m-8.5,0 a8.5,8.5 0 1,1 17,0 a8.5,8.5 0 1,1 -17,0" />
+    <path
+        android:fillColor="#0288D1"
+        android:pathData="M54,54 m-3.6,0 a3.6,3.6 0 1,1 7.2,0 a3.6,3.6 0 1,1 -7.2,0" />
+
+    <!-- 氮气点 -->
+    <path
+        android:fillColor="#FFB74D"
+        android:pathData="M79,31 m-4.6,0 a4.6,4.6 0 1,1 9.2,0 a4.6,4.6 0 1,1 -9.2,0" />
+</vector>
