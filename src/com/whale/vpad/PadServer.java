@@ -88,6 +88,12 @@ public class PadServer {
     private static volatile FileDescriptor tfd;      // 触摸屏
     private static volatile boolean uhidOk = false;
     private static volatile boolean touchOk = false;
+
+    // ---- 物理触摸屏原始事件流（evdev，app 端用来做悬停触发与控制逻辑） ----
+    private static final Object TOUCH_OUT_LOCK = new Object();
+    private static volatile DataOutputStream touchOut = null;   // 订阅了原始触摸流的客户端连接
+    private static volatile boolean touchStreamOn = false;
+    private static volatile int touchMaxX = 0, touchMaxY = 0;
     private static final Object LOCK = new Object();
     private static int buttons = 0;           // 15 个按钮位
     private static final int[] AX = new int[4]; // X, Y, RX, RY：-32767..32767
@@ -125,6 +131,7 @@ public class PadServer {
         }
         uhidCreate();
         startWatchdog();
+        startTouchMon();
         log("pad server ready, uhid=" + uhidOk);
         while (true) {
             try {
@@ -365,10 +372,11 @@ public class PadServer {
 
     private static void handle(Socket c, String token) {
         boolean authed = false;
+        DataOutputStream out = null;
         try {
             c.setTcpNoDelay(true);
             DataInputStream in = new DataInputStream(c.getInputStream());
-            DataOutputStream out = new DataOutputStream(c.getOutputStream());
+            out = new DataOutputStream(c.getOutputStream());
             String tk = in.readUTF();
             if (!token.equals(tk)) {
                 return;
@@ -424,6 +432,16 @@ public class PadServer {
                         }
                         sendTouchReport();
                     }
+                } else if (cmd == 7) {
+                    // 订阅/退订物理触摸屏原始触摸流
+                    int on = in.read();
+                    if (on != 0) {
+                        synchronized (TOUCH_OUT_LOCK) { touchOut = out; }
+                        touchStreamOn = true;
+                    } else {
+                        touchStreamOn = false;
+                        synchronized (TOUCH_OUT_LOCK) { if (touchOut == out) touchOut = null; }
+                    }
                 } else {
                     // 未知指令，忽略
                 }
@@ -435,7 +453,200 @@ public class PadServer {
                 resetInput();
                 send();
             }
+            synchronized (TOUCH_OUT_LOCK) {
+                if (touchOut == out) touchOut = null;
+            }
             try { c.close(); } catch (Exception e) { /* ignore */ }
+        }
+    }
+
+    // ------------------------------------------------------------ 物理触摸屏原始事件流（evdev）
+
+    private static void startTouchMon() {
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try { touchMonLoop(); } catch (Throwable e) { log("touchmon: " + e); }
+            }
+        }, "vpad-touch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void touchMonLoop() {
+        String node = null;
+        int maxX = 0, maxY = 0;
+        for (String c : findTouchCandidates()) {
+            int[] r = probeAbsRange(c);
+            if (r != null) { node = c; maxX = r[0]; maxY = r[1]; break; }
+        }
+        if (node == null) { log("touchmon: no touchscreen found"); return; }
+        touchMaxX = maxX;
+        touchMaxY = maxY;
+        log("touchmon: listening " + node + " x[0.." + maxX + "] y[0.." + maxY + "]");
+
+        FileDescriptor fd;
+        try { fd = Os.open(node, OsConstants.O_RDONLY, 0); }
+        catch (Throwable e) { log("touchmon open fail: " + e); return; }
+
+        boolean[] active = new boolean[10];
+        int[] sx = new int[10];
+        int[] sy = new int[10];
+        int cur = 0;
+        boolean lastAny = false;
+        byte[] buf = new byte[24 * 64];
+        int fill = 0;
+        try {
+            while (true) {
+                int n = Os.read(fd, buf, fill, buf.length - fill);
+                if (n <= 0) break;
+                fill += n;
+                int recs = fill / 24;
+                for (int r = 0; r < recs; r++) {
+                    int o = r * 24;
+                    int type = (buf[o + 16] & 0xff) | ((buf[o + 17] & 0xff) << 8);
+                    int code = (buf[o + 18] & 0xff) | ((buf[o + 19] & 0xff) << 8);
+                    int val = (buf[o + 20] & 0xff) | ((buf[o + 21] & 0xff) << 8)
+                            | ((buf[o + 22] & 0xff) << 16) | ((buf[o + 23] & 0xff) << 24);
+                    if (type == 3) {                       // EV_ABS
+                        if (code == 0x2f) {                // ABS_MT_SLOT
+                            cur = val;
+                            if (cur < 0 || cur > 9) cur = 0;
+                        } else if (code == 0x39) {         // ABS_MT_TRACKING_ID
+                            active[cur] = (val >= 0);
+                        } else if (code == 0x35) {         // ABS_MT_POSITION_X
+                            sx[cur] = val;
+                        } else if (code == 0x36) {         // ABS_MT_POSITION_Y
+                            sy[cur] = val;
+                        }
+                    } else if (type == 0 && code == 0) {   // SYN_REPORT
+                        boolean any = false;
+                        for (int i = 0; i < 10; i++) if (active[i]) { any = true; break; }
+                        if (any || lastAny) {
+                            pushFingers(active, sx, sy);
+                            lastAny = any;
+                        }
+                    }
+                }
+                int used = recs * 24;
+                int rem = fill - used;
+                if (rem > 0) System.arraycopy(buf, used, buf, 0, rem);
+                fill = rem;
+            }
+        } catch (Throwable e) {
+            log("touchmon read end: " + e);
+        }
+        try { Os.close(fd); } catch (Throwable ignored) { }
+    }
+
+    private static void pushFingers(boolean[] active, int[] sx, int[] sy) {
+        if (!touchStreamOn) return;
+        if (touchMaxX <= 0 || touchMaxY <= 0) return;
+        int cnt = 0;
+        for (int i = 0; i < 10; i++) if (active[i]) cnt++;
+        byte[] pkt = new byte[3 + cnt * 5];
+        pkt[0] = 6;
+        pkt[1] = (byte) (cnt >> 8);
+        pkt[2] = (byte) (cnt & 0xff);
+        int p = 3;
+        for (int i = 0; i < 10; i++) {
+            if (!active[i]) continue;
+            int x = Math.max(0, Math.min(touchMaxX, sx[i]));
+            int y = Math.max(0, Math.min(touchMaxY, sy[i]));
+            int nx = (int) ((long) x * 32767 / touchMaxX);
+            int ny = (int) ((long) y * 32767 / touchMaxY);
+            pkt[p++] = (byte) i;
+            pkt[p++] = (byte) (nx >> 8);
+            pkt[p++] = (byte) nx;
+            pkt[p++] = (byte) (ny >> 8);
+            pkt[p++] = (byte) ny;
+        }
+        synchronized (TOUCH_OUT_LOCK) {
+            DataOutputStream out = touchOut;
+            if (out == null) return;
+            try {
+                out.write(pkt);
+                out.flush();
+            } catch (Exception e) {
+                if (touchOut == out) touchOut = null;
+            }
+        }
+    }
+
+    private static String[] findTouchCandidates() {
+        java.util.List<String> list = new java.util.ArrayList<>();
+        try {
+            String all = new String(readFile(new java.io.File("/proc/bus/input/devices")), "UTF-8");
+            String[] blocks = all.split("\\n\\s*\\n");
+            for (String blk : blocks) {
+                String name = "";
+                String handlers = "";
+                for (String line : blk.split("\n")) {
+                    if (line.startsWith("N: Name=")) name = line.substring(8).trim();
+                    else if (line.startsWith("H: Handlers=")) handlers = line.substring(12).trim();
+                }
+                if (name.isEmpty()) continue;
+                String low = name.toLowerCase();
+                if (low.contains("xbox") || low.contains("virtual") || low.contains("kpd")) continue;
+                if (!(low.contains("touch") || low.contains("panel") || low.contains("tp") || low.contains("ts"))) continue;
+                for (String p : handlers.split("\\s+")) {
+                    if (p.startsWith("event")) { list.add("/dev/input/" + p); break; }
+                }
+            }
+        } catch (Throwable ignored) { }
+        if (list.isEmpty()) {
+            java.io.File[] files = new java.io.File("/dev/input").listFiles();
+            if (files != null) {
+                java.util.Arrays.sort(files);
+                for (java.io.File f : files) {
+                    if (f.getName().startsWith("event")) list.add(f.getAbsolutePath());
+                }
+            }
+        }
+        return list.toArray(new String[0]);
+    }
+
+    /** 用 getevent -p 读某节点的 ABS_MT_POSITION_X/Y 最大值；不是多点触摸屏返回 null。 */
+    private static int[] probeAbsRange(String node) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{
+                    "/system/bin/sh", "-c",
+                    "timeout 1 /system/bin/getevent -p " + node + " 2>&1"});
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()));
+            int maxX = -1, maxY = -1;
+            String line;
+            while ((line = r.readLine()) != null) {
+                int mx = line.indexOf("max ");
+                if (mx < 0) continue;
+                String tail = line.substring(mx + 4);
+                int end = 0;
+                while (end < tail.length() && tail.charAt(end) >= '0' && tail.charAt(end) <= '9') end++;
+                if (end == 0) continue;
+                int v;
+                try { v = Integer.parseInt(tail.substring(0, end)); } catch (Exception e) { continue; }
+                if (line.trim().startsWith("0035")) maxX = v;
+                else if (line.trim().startsWith("0036")) maxY = v;
+            }
+            try { r.close(); } catch (Exception ignored) { }
+            p.waitFor();
+            if (maxX > 0 && maxY > 0) return new int[]{maxX, maxY};
+        } catch (Throwable t) { /* ignore */ }
+        return null;
+    }
+
+    private static byte[] readFile(java.io.File f) throws Exception {
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        try {
+            byte[] b = new byte[(int) f.length()];
+            int off = 0;
+            while (off < b.length) {
+                int n = in.read(b, off, b.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            return b;
+        } finally {
+            try { in.close(); } catch (Exception ignored) { }
         }
     }
 

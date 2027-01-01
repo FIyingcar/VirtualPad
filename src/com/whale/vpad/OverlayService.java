@@ -58,6 +58,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private PowerManager power;
     private UsageStatsManager usm;
     private final java.util.ArrayList<View> keys = new java.util.ArrayList<>();
+    private PadTouchController ctrl;
     private final Handler h = new Handler(Looper.getMainLooper());
     private boolean built = false;
     private boolean destroyed = false;
@@ -80,6 +81,16 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         power = (PowerManager) getSystemService(POWER_SERVICE);
         usm = (UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
         Prefs.sp(this).registerOnSharedPreferenceChangeListener(this);
+        Injector.setTouchListener(new Injector.TouchListener() {
+            @Override public void onFingers(final int[] ids, final float[] u, final float[] v) {
+                h.post(new Runnable() {
+                    @Override public void run() {
+                        PadTouchController c = ctrl;
+                        if (c != null) c.onFingers(ids, u, v);
+                    }
+                });
+            }
+        });
         Injector.start(this);
     }
 
@@ -267,49 +278,70 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         if (!Settings.canDrawOverlays(this)) return;
         boolean hidden = Prefs.hudHidden(this);
         int[] sz = screenSize();
+        final PadTouchController.Sink sink = new PadTouchController.Sink() {
+            @Override public void button(int bit, boolean down) { Injector.sendButton(bit, down); }
+            @Override public void axis(int id, float x, float y) { Injector.sendAxis(id, x, y); }
+            @Override public void toggleHud() {
+                Prefs.setHudHidden(OverlayService.this, !Prefs.hudHidden(OverlayService.this));
+            }
+            @Override public void buzz() {
+                try {
+                    if (!keys.isEmpty()) {
+                        keys.get(0).performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                    }
+                } catch (Throwable t) { /* ignore */ }
+            }
+        };
+        ctrl = new PadTouchController(sink, Prefs.curve(this), Prefs.deadzone(this), sz[0], sz[1]);
         for (String id : Prefs.CONTROLS) {
             if (hidden || !Prefs.enabled(this, id)) continue;
             addKey(id, sz, hidden);
         }
         addKey(Prefs.ID_TOGGLE, sz, hidden);   // 眼睛始终显示
         built = true;
+        Injector.setTouchStream(true);         // 开启核心原始触摸流推送（悬停触发的数据来源）
     }
 
-    /** 给单个控件建一个恰好包住它的小悬浮窗：窗外区域没有任何遮挡，触摸直达游戏原生按钮。 */
+    /** 给单个控件建一个恰好包住它的小悬浮窗：只做显示与拦截触摸，输入逻辑由原始触摸流驱动。 */
     private void addKey(String id, int[] sz, boolean hidden) {
-        int kind, bit = 0;
+        int kind;
         if (Prefs.ID_STEER.equals(id)) kind = PadKeyView.KIND_STEER;
         else if (Prefs.ID_NITRO.equals(id)) kind = PadKeyView.KIND_NITRO;
-        else if (Prefs.ID_DRIFT.equals(id)) { kind = PadKeyView.KIND_DRIFT; bit = 3; }
+        else if (Prefs.ID_DRIFT.equals(id)) kind = PadKeyView.KIND_DRIFT;
         else if (Prefs.ID_EMO.equals(id)) kind = PadKeyView.KIND_EMO;
         else kind = PadKeyView.KIND_TOGGLE;
 
-        final PadKeyView v = new PadKeyView(this);
-        v.kind = kind;
-        v.bit = bit;
-        v.hudHidden = hidden;
-        v.setCurve(Prefs.curve(this), Prefs.deadzone(this));
-        v.setAlpha(Prefs.alpha(this, id));
-        v.button = new PadViews.ButtonListener() {
-            @Override public void onButton(int bit, boolean down) { Injector.sendButton(bit, down); }
-        };
-        v.steer = new PadViews.StickListener() {
-            @Override public void onStick(float x, float y) { Injector.sendAxis(0, x, y); }
-        };
-        v.emo = new PadViews.AxisListener() {
-            @Override public void onAxis(float x, float y) { Injector.sendAxis(1, x, y); }
-        };
-        v.onToggle = new Runnable() {
-            @Override public void run() {
-                Prefs.setHudHidden(OverlayService.this, !Prefs.hudHidden(OverlayService.this));
-            }
-        };
-
         int size = Prefs.sizePx(this, id);
-        int pad = Math.round(8f * getResources().getDisplayMetrics().density);
+        float density = getResources().getDisplayMetrics().density;
+        int pad = Math.round(8f * density);
         int win = size + pad * 2;
         int cx = Math.round(Prefs.posX(this, id) * sz[0]);
         int cy = Math.round(Prefs.posY(this, id) * sz[1]);
+
+        final PadKeyView v = new PadKeyView(this);
+        v.kind = kind;
+        v.hudHidden = hidden;
+        v.screenCx = cx;
+        v.screenCy = cy;
+        v.setAlpha(Prefs.alpha(this, id));
+        v.probe = new PadKeyView.TouchProbe() {
+            @Override public void onProbe(int action, float sx, float sy) {
+                PadTouchController c = ctrl;
+                if (c != null) c.onProbe(action, sx, sy);
+            }
+        };
+        // 命中/绘制半径：窗口半宽减去绘制留边（与 PadKeyView.radius() 一致）
+        int drawnR = Math.max(1, Math.round(win / 2f - 6f * density));
+        PadTouchController.Item it = new PadTouchController.Item();
+        it.id = id;
+        it.kind = kind;
+        it.cx = cx;
+        it.cy = cy;
+        it.r = drawnR;
+        it.view = v;
+        if (ctrl != null) ctrl.addItem(it);
+        v.setVisual(false, 0f, 0f, hidden);
+
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 win, win,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -329,6 +361,11 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     }
 
     private void removeAll() {
+        if (ctrl != null) {
+            ctrl.reset();
+            ctrl = null;
+        }
+        Injector.setTouchStream(false);
         if (!keys.isEmpty()) {
             Injector.sendReset();   // 窗口移除时复位所有按键/摇杆状态
             for (View v : keys) {

@@ -86,6 +86,11 @@ public final class Injector {
                             o.writeShort(cmd[3]);
                             o.writeShort(cmd[4]);
                             o.flush();
+                        } else if (cmd[0] == 7) {
+                            // 原始触摸流开关（核心读取物理触摸屏 evdev 后推送快照）
+                            o.writeByte(7);
+                            o.writeByte(cmd[1]);
+                            o.flush();
                         }
                     } catch (Exception e) {
                         android.util.Log.w("vpad", "send fail: " + e);
@@ -123,9 +128,27 @@ public final class Injector {
                             lastErr = uhidOk ? "" : "核心服务未创建虚拟手柄";
                         }
                         android.util.Log.i("vpad", "injector connected uhid=" + uhidOk);
+                        // 重连后恢复原始触摸流订阅（若有）
+                        if (touchWanted) {
+                            QUEUE.offer(new int[]{7, 1});
+                        }
+                        // 核心服务会异步推原始触摸快照帧：[6][u16 n][u8 id][u16 x][u16 y]...
                         while (running) {
-                            int r = in.read();
-                            if (r < 0) break;
+                            int tag = in.read();
+                            if (tag < 0) break;
+                            if (tag != 6) continue;
+                            int n = in.readUnsignedShort();
+                            if (n < 0 || n > 16) continue;
+                            int[] ids = new int[n];
+                            float[] u = new float[n];
+                            float[] v = new float[n];
+                            for (int i = 0; i < n; i++) {
+                                ids[i] = in.readUnsignedByte();
+                                u[i] = in.readUnsignedShort() / 32767f;
+                                v[i] = in.readUnsignedShort() / 32767f;
+                            }
+                            TouchListener l = touchListener;
+                            if (l != null) l.onFingers(ids, u, v);
                         }
                     } catch (Exception e) {
                         lastErr = (e.getMessage() == null || e.getMessage().isEmpty()) ? e.toString() : e.getMessage();
@@ -184,6 +207,21 @@ public final class Injector {
     public static boolean isConnected() { return connected; }
     public static boolean isUhidOk() { return uhidOk; }
     public static String lastError() { return lastErr; }
+
+    /** 物理触摸屏原始触点快照回调（在 Injector 读线程回调，使用方请自行切回主线程）。 */
+    public interface TouchListener { void onFingers(int[] ids, float[] u, float[] v); }
+    private static volatile TouchListener touchListener = null;
+    private static volatile boolean touchWanted = false;
+
+    public static void setTouchListener(TouchListener l) {
+        touchListener = l;
+    }
+
+    /** 开启/关闭核心的原始触摸流推送（只在游戏悬浮层显示时开启）。 */
+    public static void setTouchStream(boolean on) {
+        touchWanted = on;
+        if (connected) QUEUE.offer(new int[]{7, on ? 1 : 0});
+    }
 
     /**
      * 全量复位：释放所有按键与轴（控件窗口被移除/重建时调用，防止按住状态残留）。
