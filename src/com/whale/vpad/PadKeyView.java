@@ -25,9 +25,9 @@ public class PadKeyView extends View {
     public int kind;
     public boolean hudHidden;
 
-    // 控制器下发的显示状态
-    private boolean pressed;
-    private float knobX, knobY;
+    // 控制器下发的显示状态（控制器在专用触摸线程里改，volatile 保证绘制线程可见）
+    private volatile boolean pressed;
+    private volatile float knobX, knobY;
 
     /** 校准回调：把控件窗口里收到的真实屏幕坐标报给控制器，用来对齐原始触摸坐标。 */
     public interface TouchProbe { void onProbe(int action, float screenX, float screenY); }
@@ -43,13 +43,13 @@ public class PadKeyView extends View {
         setBackgroundColor(0);
     }
 
-    /** 更新外观状态（按下 / 摇杆偏移 / 眼睛开合）。 */
+    /** 更新外观状态（按下 / 摇杆偏移 / 眼睛开合）。可从任意线程调用。 */
     public void setVisual(boolean pressed, float knobX, float knobY, boolean hudHidden) {
         this.pressed = pressed;
         this.knobX = knobX;
         this.knobY = knobY;
         this.hudHidden = hudHidden;
-        invalidate();
+        postInvalidate();   // 线程安全（触摸线程也会调到这里）
     }
 
     private float radius() {

@@ -52,7 +52,7 @@ public class PadTouchController {
     private static final long EMO_HOLD_MS = 420;
 
     private final List<Item> items = new ArrayList<>();
-    private final Handler h = new Handler(Looper.getMainLooper());
+    private Handler h = new Handler(Looper.getMainLooper());
     private final Sink sink;
     private float[] curve;
     private float dz;
@@ -87,6 +87,9 @@ public class PadTouchController {
 
     public void addItem(Item it) { items.add(it); }
 
+    /** 触摸帧处理改用专用线程的 Handler（默认主线程）；须在 addItem 之前调用。 */
+    public void setHandler(Handler hh) { if (hh != null) this.h = hh; }
+
     // ------------------------------------------------------------ 坐标映射
 
     /**
@@ -111,7 +114,7 @@ public class PadTouchController {
     }
 
     /** 控件窗口收到真实触摸时（坐标准确），用来校准原始坐标的映射方向。 */
-    public void onProbe(int action, float sx, float sy) {
+    public synchronized void onProbe(int action, float sx, float sy) {
         // 只在按下瞬间投票：按下时手指还没动，窗口坐标与原始触摸帧才严格对得上；
         // 滑动中的 MOVE/UP 相对原始帧有滞后，会投出上下翻转之类的错误方向，
         // 一旦写库变成 touch_hyp 错值，摇杆就整个错位（触摸没反应）。
@@ -130,7 +133,9 @@ public class PadTouchController {
     }
 
     private void vote(float sx, float sy) {
-        if (lastIds.length == 0 || lastIds.length > 2) return;   // 多指时归属不清，不投
+        // 只有「单指」才投票：多指时上一帧的 lastU/lastV 很可能是别的手指（例如左手正在推摇杆、
+        // 右手去按按钮），拿按钮坐标去和摇杆手指的位置比，会把方向投成上下翻转。
+        if (lastIds.length != 1) return;
         int best = -1;
         float bestD = Float.MAX_VALUE;
         for (int k = 0; k < 8; k++) {
@@ -147,14 +152,14 @@ public class PadTouchController {
         float dist = (float) Math.sqrt(bestD);
         android.util.Log.i("vpad", "vote best=" + best + " dist=" + dist + " hyp=" + hyp
                 + " votes=" + votes[best]);
-        if (dist > 70f) return;     // 明显对不上，不投票
+        if (dist > 30f) return;     // 只有几乎完全重合才算数
         if (best == hyp) {
             votes[best] = 2;
             return;
         }
         if (best == voteHyp) votes[best]++;
         else { voteHyp = best; votes[best] = 1; }
-        if (votes[best] >= 2) {
+        if (votes[best] >= 3) {     // 连续 3 次按下都指向同一候选才切换
             hyp = best;
             for (int i = 0; i < 8; i++) votes[i] = 0;
             votes[best] = 2;
@@ -164,7 +169,7 @@ public class PadTouchController {
 
     // ------------------------------------------------------------ 原始触摸流入口（主线程）
 
-    public void onFingers(int[] ids, float[] u, float[] v) {
+    public synchronized void onFingers(int[] ids, float[] u, float[] v) {
         lastIds = ids;
         lastU = u;
         lastV = v;
@@ -396,7 +401,7 @@ public class PadTouchController {
     }
 
     /** 停止/重建前调用：释放所有仍按着的按键与轴。 */
-    public void reset() {
+    public synchronized void reset() {
         for (int i = 0; i < items.size(); i++) {
             Item it = items.get(i);
             cancelEmoHold(it);

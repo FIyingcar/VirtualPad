@@ -17,9 +17,11 @@ import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -64,6 +66,9 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private final java.util.ArrayList<View> keys = new java.util.ArrayList<>();
     private PadTouchController ctrl;
     private final Handler h = new Handler(Looper.getMainLooper());
+    /** 触摸帧专用线程：不跟主线程（绘制/窗口事件）抢时间，避免主线程卡顿时按键“粘住” */
+    private HandlerThread touchThread;
+    private Handler touchH;
     private boolean built = false;
     private boolean destroyed = false;
     // 显示状态防抖：连续 2 次轮询一致才切换，避免游戏切页/旋转瞬间反复销毁重建造成闪烁
@@ -85,9 +90,12 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         power = (PowerManager) getSystemService(POWER_SERVICE);
         usm = (UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
         Prefs.sp(this).registerOnSharedPreferenceChangeListener(this);
+        touchThread = new HandlerThread("vpad-touch", Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        touchThread.start();
+        touchH = new Handler(touchThread.getLooper());
         Injector.setTouchListener(new Injector.TouchListener() {
             @Override public void onFingers(final int[] ids, final float[] u, final float[] v) {
-                h.post(new Runnable() {
+                touchH.post(new Runnable() {
                     @Override public void run() {
                         PadTouchController c = ctrl;
                         if (c != null) c.onFingers(ids, u, v);
@@ -324,11 +332,16 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
                 Prefs.setHudHidden(OverlayService.this, !Prefs.hudHidden(OverlayService.this));
             }
             @Override public void buzz() {
-                try {
-                    if (!keys.isEmpty()) {
-                        keys.get(0).performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                // 可能从触摸线程调用；震动反馈回主线程做
+                h.post(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            if (!keys.isEmpty()) {
+                                keys.get(0).performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                            }
+                        } catch (Throwable t) { /* ignore */ }
                     }
-                } catch (Throwable t) { /* ignore */ }
+                });
             }
             @Override public void persistHyp(int hyp) {
                 Prefs.setTouchHyp(OverlayService.this, hyp);
@@ -336,6 +349,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         };
         ctrl = new PadTouchController(sink, Prefs.curve(this), Prefs.deadzone(this), sz[0], sz[1],
                 Math.max(0, Prefs.touchHyp(this)));
+        if (touchH != null) ctrl.setHandler(touchH);
         WindowManager useWm = wm;
         int winType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         // 无障碍悬浮窗（与 Scene 监视器同类）不会被 ColorOS Osense 记为第三方悬浮小窗，
@@ -486,6 +500,12 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         try { Prefs.sp(this).unregisterOnSharedPreferenceChangeListener(this); } catch (Exception e) { /* ignore */ }
         removeAll();
         if (!Prefs.shouldRun(this)) Injector.stop();
+        Injector.setTouchListener(null);
+        if (touchThread != null) {
+            try { touchThread.quitSafely(); } catch (Throwable t) { /* ignore */ }
+            touchThread = null;
+            touchH = null;
+        }
         super.onDestroy();
     }
 
