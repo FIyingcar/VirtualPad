@@ -120,7 +120,7 @@ public class PadOverlayView extends View {
             n.fx = Prefs.posX(c, Prefs.ID_TOGGLE);
             n.fy = Prefs.posY(c, Prefs.ID_TOGGLE);
             n.size = Prefs.sizePx(c, Prefs.ID_TOGGLE);
-            n.alpha = 0.8f;
+            n.alpha = Prefs.alpha(c, Prefs.ID_TOGGLE);
             n.selected = edit && Prefs.selected(c).equals(Prefs.ID_TOGGLE);
             next.add(n);
         } else {
@@ -132,7 +132,7 @@ public class PadOverlayView extends View {
             n.fx = Prefs.posX(c, Prefs.ID_TOGGLE);
             n.fy = Prefs.posY(c, Prefs.ID_TOGGLE);
             n.size = Prefs.sizePx(c, Prefs.ID_TOGGLE);
-            n.alpha = 0.8f;
+            n.alpha = Prefs.alpha(c, Prefs.ID_TOGGLE);
             n.selected = false;
             next.add(n);
         }
@@ -259,22 +259,30 @@ public class PadOverlayView extends View {
         }
     }
 
-    private void down(int pid, float x, float y) {
-        last.put(pid, new float[]{x, y});
+    /**
+     * 处理按下。返回是否消费这次手势：
+     * 编辑模式下没碰到任何控件时不消费——事件穿透到下面的布局页 UI，
+     * 否则全屏悬浮窗会把 chips / 滑条 / 按钮的触摸全吞掉（布局页按不动的元凶）。
+     */
+    private boolean down(int pid, float x, float y) {
         if (editMode) {
             Ctrl c = hit(x, y);
-            if (c != null) {
-                bound.put(pid, c);
-                c.pointer = pid;
-                c.moved = false;
-                float[] g = new float[]{x - c.cx(getWidth()), y - c.cy(getHeight())};
-                grab.put(pid, g);
-            } else {
-                bound.put(pid, null);
+            if (c == null) {
+                last.remove(pid);
+                virtDown.remove(pid);
+                bound.remove(pid);
+                return false;
             }
+            last.put(pid, new float[]{x, y});
+            bound.put(pid, c);
+            c.pointer = pid;
+            c.moved = false;
+            float[] g = new float[]{x - c.cx(getWidth()), y - c.cy(getHeight())};
+            grab.put(pid, g);
             virtDown.put(pid, false);
-            return;
+            return true;
         }
+        last.put(pid, new float[]{x, y});
         Ctrl c = hit(x, y);
         if (c == null) {
             bound.put(pid, null);
@@ -288,6 +296,7 @@ public class PadOverlayView extends View {
                 bind(pid, c, x, y);
             }
         }
+        return true;
     }
 
     private void move(int pid, float x, float y) {
@@ -379,9 +388,11 @@ public class PadOverlayView extends View {
         int a = e.getActionMasked();
         switch (a) {
             case MotionEvent.ACTION_DOWN:
-                down(e.getPointerId(0), e.getX(0), e.getY(0));
+                // 编辑模式且没碰到控件：返回 false 让触摸穿透到下面的布局页 UI
+                if (!down(e.getPointerId(0), e.getX(0), e.getY(0))) return false;
                 break;
             case MotionEvent.ACTION_POINTER_DOWN: {
+                // 手势已归属本窗口，不穿透；新手指没碰到控件时 down() 只记空绑定
                 int i = e.getActionIndex();
                 down(e.getPointerId(i), e.getX(i), e.getY(i));
                 break;

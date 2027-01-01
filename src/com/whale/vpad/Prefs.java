@@ -22,6 +22,9 @@ public final class Prefs {
     /** 可在布局页里调的控制项（齿轮除外）。 */
     public static final String[] CONTROLS = {ID_STEER, ID_DRIFT, ID_NITRO, ID_EMO};
 
+    /** 布局页里可选中调整的项 = 控件 + 眼睛（眼睛可调大小/透明度，不可转发按键）。 */
+    public static final String[] ADJUSTABLE = {ID_STEER, ID_DRIFT, ID_NITRO, ID_EMO, ID_TOGGLE};
+
     public static SharedPreferences sp(Context c) {
         return c.getSharedPreferences(SP, Context.MODE_PRIVATE);
     }
@@ -139,12 +142,11 @@ public final class Prefs {
     /** 恢复全部默认：位置、大小、透明度、曲线、死区、显隐状态。 */
     public static void resetAll(Context c) {
         SharedPreferences.Editor e = sp(c).edit();
-        for (String id : CONTROLS) {
+        for (String id : ADJUSTABLE) {
             e.remove("px_" + id).remove("py_" + id);
             e.remove("sc_" + id).remove("al_" + id);
         }
         e.remove("px_" + ID_GEAR).remove("py_" + ID_GEAR);
-        e.remove("px_" + ID_TOGGLE).remove("py_" + ID_TOGGLE);
         e.remove("curve").remove("dz").remove("hud_hidden");
         e.apply();
     }
@@ -231,6 +233,8 @@ public final class Prefs {
             org.json.JSONObject t = new org.json.JSONObject();
             t.put("x", posX(c, ID_TOGGLE));
             t.put("y", posY(c, ID_TOGGLE));
+            t.put("sc", scale(c, ID_TOGGLE));
+            t.put("al", alpha(c, ID_TOGGLE));
             o.put(ID_TOGGLE, t);
             float[] cv = curve(c);
             o.put("curve", cv[0] + "," + cv[1] + "," + cv[2] + "," + cv[3] + "," + cv[4]);
@@ -256,6 +260,8 @@ public final class Prefs {
                 org.json.JSONObject t = o.getJSONObject(ID_TOGGLE);
                 setPos(c, ID_TOGGLE, (float) t.optDouble("x", defX(ID_TOGGLE)),
                         (float) t.optDouble("y", defY(ID_TOGGLE)));
+                setScale(c, ID_TOGGLE, (float) t.optDouble("sc", 1f));
+                setAlpha(c, ID_TOGGLE, (float) t.optDouble("al", 0.86f));
             }
             String cv = o.optString("curve", null);
             if (cv != null) {
@@ -273,11 +279,20 @@ public final class Prefs {
         }
     }
 
+    // ---------- 布局页悬浮面板位置（按屏幕比例记录的位移量） ----------
+
+    public static float barX(Context c) { return sp(c).getFloat("bar_x", 0f); }
+    public static float barY(Context c) { return sp(c).getFloat("bar_y", 0f); }
+
+    public static void setBarPos(Context c, float x, float y) {
+        sp(c).edit().putFloat("bar_x", x).putFloat("bar_y", y).apply();
+    }
+
     // ---------- 选中项 / 运行状态 / 令牌 ----------
 
     public static String selected(Context c) {
         String s = sp(c).getString("sel", ID_STEER);
-        for (String id : CONTROLS) if (id.equals(s)) return s;
+        for (String id : ADJUSTABLE) if (id.equals(s)) return s;
         return ID_STEER;
     }
 

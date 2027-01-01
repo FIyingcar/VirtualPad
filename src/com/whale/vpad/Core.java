@@ -29,11 +29,29 @@ public final class Core {
         if (now - lastTry < 4000) return;
         lastTry = now;
         try {
-            if (!Shizuku.pingBinder()) return;
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return;
-            launch(c);
+            if (Shizuku.pingBinder()) {
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return;
+                launch(c);
+                return;
+            }
         } catch (Throwable t) {
-            Log.w(TAG, "core ensureStarted: " + t);
+            Log.w(TAG, "core ensureStarted(shizuku): " + t);
+        }
+        // Shizuku 不可用（未安装 / 未启动）时兜底：直接经 su 拉起，适合已 root 且给本应用授过权的机器
+        tryDirectSu(c);
+    }
+
+    private static void tryDirectSu(Context c) {
+        try {
+            String apk = c.getApplicationInfo().sourceDir;
+            int uid = android.os.Process.myUid();
+            String cmdStr = "CLASSPATH=" + apk + " /system/bin/app_process /system/bin "
+                    + "com.whale.vpad.PadServer " + uid + " " + Prefs.token(c) + " "
+                    + Injector.PORT + " >/data/local/tmp/vpad.log 2>&1";
+            proc = Runtime.getRuntime().exec(new String[]{"su", "-c", cmdStr});
+            Log.i(TAG, "core launched via direct su");
+        } catch (Throwable t) {
+            Log.w(TAG, "core direct su: " + t);
         }
     }
 

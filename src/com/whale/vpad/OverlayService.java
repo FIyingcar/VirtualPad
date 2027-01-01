@@ -27,9 +27,9 @@ import android.view.WindowManager;
 import android.widget.Toast;
 
 /**
- * 悬浮层服务：单个全屏窗口（PadOverlayView）承载全部控件。
- * 显示条件：横屏 且（狂野飙车9 在前台，或 本应用在前台（按键布局页））。
- * 狂野飙车9 在前台时为操控模式；本应用横屏布局页在前台时为编辑模式（可直接拖动控件）。
+ * 悬浮层服务：单个全屏窗口（PadOverlayView）承载全部控件，只在游戏前台显示。
+ * 编辑（布局页）模式下不显示本服务窗口——编辑用的控件视图由 SettingsActivity
+ * 挂在自己窗口内（全屏悬浮窗压在布局页上会把触摸全吞掉，穿透不可靠）。
  */
 public class OverlayService extends Service implements SharedPreferences.OnSharedPreferenceChangeListener {
     public static final String ACTION_STOP = "com.whale.vpad.ACTION_STOP";
@@ -60,7 +60,6 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private PadOverlayView ov;
     private final Handler h = new Handler(Looper.getMainLooper());
     private boolean built = false;
-    private boolean editMode = false;
     private boolean destroyed = false;
     // 显示状态防抖：连续 2 次轮询一致才切换，避免游戏切页/旋转瞬间反复销毁重建造成闪烁
     private boolean showTarget = false;
@@ -146,12 +145,11 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         boolean interactive = power != null && power.isInteractive();
         boolean landscape = isLandscape();
         String fg = interactive ? queryForeground() : null;
-        boolean own = settingsVisible || getPackageName().equals(fg);
-        boolean game = interactive && isGamePkg(fg);
+        boolean game = interactive && landscape && isGamePkg(fg);
 
         // 只在狂野飙车9 位于前台时启动虚拟手柄设备；它退到后台就销毁设备。
         // 若设备创建失败（uhid 异常），同样持续重试拉起，避免"连接在但手柄不存在"的假活状态。
-        if (game) {
+        if (isGamePkg(fg)) {
             if (!coreWanted) {
                 Injector.start(this);
                 coreWanted = true;
@@ -162,8 +160,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
             coreWanted = false;
         }
 
-        boolean show = interactive && landscape && (game || own) && !dialogOpen;
-        boolean edit = own;
+        boolean show = game && !dialogOpen;
 
         // 防抖：连续 2 次轮询状态一致才真正切换，避免游戏切页/旋转瞬间闪烁
         if (show != showTarget) {
@@ -176,10 +173,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         boolean target = showTarget;
 
         if (target) {
-            if (!built || edit != editMode) {
-                editMode = edit;
-                buildAll();
-            }
+            if (!built) buildAll();
         } else if (built) {
             removeAll();
             built = false;
@@ -227,8 +221,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         if (!Settings.canDrawOverlays(this)) return;
         ov = new PadOverlayView(this);
         attachCallbacks();
-        ov.setEditMode(editMode);
-        ov.updateAll(this, editMode, Prefs.hudHidden(this));
+        ov.updateAll(this, false, Prefs.hudHidden(this));
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -283,8 +276,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     private void applyPrefs() {
         if (!built || ov == null) return;
-        ov.setEditMode(editMode);
-        ov.updateAll(this, editMode, Prefs.hudHidden(this));
+        ov.updateAll(this, false, Prefs.hudHidden(this));
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
