@@ -15,7 +15,6 @@ import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -27,11 +26,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
- * 悬浮层服务。
+ * 悬浮层服务：单个全屏窗口（PadOverlayView）承载全部控件。
  * 显示条件：横屏 且（狂野飙车9 在前台，或 本应用在前台（按键布局页））。
  * 狂野飙车9 在前台时为操控模式；本应用横屏布局页在前台时为编辑模式（可直接拖动控件）。
  */
@@ -61,16 +57,14 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private WindowManager wm;
     private PowerManager power;
     private UsageStatsManager usm;
-    private final Map<String, View> views = new HashMap<>();
-    private final Map<String, WindowManager.LayoutParams> lps = new HashMap<>();
+    private PadOverlayView ov;
     private final Handler h = new Handler(Looper.getMainLooper());
     private boolean built = false;
     private boolean editMode = false;
     private boolean destroyed = false;
-
-    private String dragId;
-    private float dragRawX, dragRawY;
-    private boolean dragMoved;
+    // 显示状态防抖：连续 2 次轮询一致才切换，避免游戏切页/旋转瞬间反复销毁重建造成闪烁
+    private boolean showTarget = false;
+    private int showCount = 0;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -150,8 +144,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     private void tick() {
         boolean interactive = power != null && power.isInteractive();
-        int[] sz = screenSize();
-        boolean landscape = sz[0] > sz[1];
+        boolean landscape = isLandscape();
         String fg = interactive ? queryForeground() : null;
         boolean own = settingsVisible || getPackageName().equals(fg);
         boolean game = interactive && isGamePkg(fg);
@@ -171,7 +164,18 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
         boolean show = interactive && landscape && (game || own) && !dialogOpen;
         boolean edit = own;
-        if (show) {
+
+        // 防抖：连续 2 次轮询状态一致才真正切换，避免游戏切页/旋转瞬间闪烁
+        if (show != showTarget) {
+            showTarget = show;
+            showCount = 1;
+        } else {
+            showCount++;
+        }
+        if (showCount < 2) return;
+        boolean target = showTarget;
+
+        if (target) {
             if (!built || edit != editMode) {
                 editMode = edit;
                 buildAll();
@@ -207,265 +211,80 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         }
     }
 
-    private int[] screenSize() {
+    private boolean isLandscape() {
         if (Build.VERSION.SDK_INT >= 30) {
-            Rect r = wm.getMaximumWindowMetrics().getBounds();
-            return new int[]{r.width(), r.height()};
+            android.graphics.Rect r = wm.getMaximumWindowMetrics().getBounds();
+            return r.width() > r.height();
         }
         android.util.DisplayMetrics m = getResources().getDisplayMetrics();
-        return new int[]{m.widthPixels, m.heightPixels};
+        return m.widthPixels > m.heightPixels;
     }
 
-    // ------------------------------------------------------------ 构建窗口
+    // ------------------------------------------------------------ 单窗口构建
 
     private void buildAll() {
         removeAll();
         if (!Settings.canDrawOverlays(this)) return;
-        String sel = Prefs.selected(this);
-        boolean hidden = Prefs.hudHidden(this);
-        for (String id : Prefs.CONTROLS) {
-            if (Prefs.enabled(this, id) && !hidden) addControl(id, sel);
-        }
-        // 游戏内不再显示设置齿轮：进布局页从主界面进；编辑模式由布局页自动接管
-        addToggle();
-        built = true;
-    }
-
-    private void removeAll() {
-        for (String id : new java.util.ArrayList<>(views.keySet())) {
-            removeView(id);
-        }
-        lps.clear();
-    }
-
-    private void removeView(String id) {
-        View v = views.remove(id);
-        lps.remove(id);
-        // 窗口被移除时它身上的按住/推杆状态一并释放，防止 UP 丢失导致按键残留
-        Injector.sendReset();
-        if (v != null) {
-            try { wm.removeView(v); } catch (Exception e) { /* ignore */ }
-        }
-    }
-
-    private String idOf(View v) {
-        for (Map.Entry<String, View> en : views.entrySet()) {
-            if (en.getValue() == v) return en.getKey();
-        }
-        return null;
-    }
-
-    private WindowManager.LayoutParams makeLp(int size, float fx, float fy, float alpha) {
-        int[] s = screenSize();
-        int x = Math.round(fx * s[0] - size / 2f);
-        int y = Math.round(fy * s[1] - size / 2f);
+        ov = new PadOverlayView(this);
+        attachCallbacks();
+        ov.setEditMode(editMode);
+        ov.updateAll(this, editMode, Prefs.hudHidden(this));
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                size, size,
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                        | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = x;
-        lp.y = y;
-        lp.alpha = alpha;
-        return lp;
-    }
-
-    private void addControl(final String id, String sel) {
-        View v;
-        if (Prefs.ID_STEER.equals(id)) {
-            final PadViews.StickView sv = new PadViews.StickView(this);
-            sv.setCurve(Prefs.curve(this), Prefs.deadzone(this));
-            sv.listener = new PadViews.StickListener() {
-                @Override public void onStick(float x, float y) {
-                    Injector.sendAxis(0, x, y);
-                }
-            };
-            v = sv;
-        } else if (Prefs.ID_EMO.equals(id)) {
-            final PadViews.EmoKeyView ev = new PadViews.EmoKeyView(this);
-            ev.listener = new PadViews.AxisListener() {
-                @Override public void onAxis(float x, float y) {
-                    Injector.sendAxis(1, x, y);   // 右摇杆
-                }
-            };
-            v = ev;
-        } else {
-            final PadViews.ButtonView bv = new PadViews.ButtonView(this);
-            bv.kind = Prefs.ID_NITRO.equals(id) ? PadViews.ButtonView.KIND_BOTTLE
-                    : Prefs.ID_DRIFT.equals(id) ? PadViews.ButtonView.KIND_BRAKE
-                    : PadViews.ButtonView.KIND_TEXT;
-            final int bit = bitFor(id);
-            bv.listener = new PadViews.ButtonListener() {
-                @Override public void onButton(boolean down) {
-                    Injector.sendButton(bit, down);
-                }
-            };
-            v = bv;
-        }
-        final PadViews.PadView pv = (PadViews.PadView) v;
-        pv.editMode = editMode;
-        pv.selected = editMode && id.equals(sel);
-        pv.dragListener = dragListener;
-        // 布局页里轻点控件 → 选中它（右侧面板自动切到对应栏）
-        pv.onTap = new Runnable() {
-            @Override public void run() {
-                Prefs.setSelected(OverlayService.this, id);
-            }
-        };
-        WindowManager.LayoutParams lp = makeLp(Prefs.sizePx(this, id),
-                Prefs.posX(this, id), Prefs.posY(this, id), Prefs.alpha(this, id));
-        views.put(id, v);
-        lps.put(id, lp);
         try {
-            wm.addView(v, lp);
+            wm.addView(ov, lp);
+            built = true;
         } catch (Exception e) {
-            views.remove(id);
-            lps.remove(id);
+            ov = null;
+            built = false;
         }
     }
 
-    private void addToggle() {
-        final PadViews.ToggleView tv = new PadViews.ToggleView(this);
-        tv.editMode = editMode;
-        tv.hudHidden = Prefs.hudHidden(this);
-        tv.dragListener = dragListener;
-        final Runnable toggle = new Runnable() {
+    private void attachCallbacks() {
+        if (ov == null) return;
+        ov.button = new PadViews.ButtonListener() {
+            @Override public void onButton(int bit, boolean down) { Injector.sendButton(bit, down); }
+        };
+        ov.steer = new PadViews.StickListener() {
+            @Override public void onStick(float x, float y) { Injector.sendAxis(0, x, y); }
+        };
+        ov.emo = new PadViews.AxisListener() {
+            @Override public void onAxis(float x, float y) { Injector.sendAxis(1, x, y); }
+        };
+        ov.onToggle = new Runnable() {
             @Override public void run() {
                 Prefs.setHudHidden(OverlayService.this, !Prefs.hudHidden(OverlayService.this));
             }
         };
-        tv.onToggle = toggle;
-        tv.onTap = toggle;   // 编辑模式下轻点（dragStep 的 UP 分支）也能切换
-        WindowManager.LayoutParams lp = makeLp(Prefs.sizePx(this, Prefs.ID_TOGGLE),
-                Prefs.posX(this, Prefs.ID_TOGGLE), Prefs.posY(this, Prefs.ID_TOGGLE), 0.8f);
-        views.put(Prefs.ID_TOGGLE, tv);
-        lps.put(Prefs.ID_TOGGLE, lp);
-        try {
-            wm.addView(tv, lp);
-        } catch (Exception e) {
-            views.remove(Prefs.ID_TOGGLE);
-            lps.remove(Prefs.ID_TOGGLE);
-        }
+        ov.onTap = new PadOverlayView.TapListener() {
+            @Override public void onTap(String id) { Prefs.setSelected(OverlayService.this, id); }
+        };
+        ov.onPos = new PadOverlayView.PosListener() {
+            @Override public void onPos(String id, float fx, float fy) { Prefs.setPos(OverlayService.this, id, fx, fy); }
+        };
     }
 
-    private String labelFor(String id) {
-        switch (id) {
-            case Prefs.ID_DRIFT: return "漂移";
-            case Prefs.ID_NITRO: return "氮气";
+    private void removeAll() {
+        if (ov != null) {
+            Injector.sendReset();   // 窗口移除时复位所有按键/摇杆/触摸状态
+            try { wm.removeView(ov); } catch (Exception e) { /* ignore */ }
+            ov = null;
         }
-        return "";
+        built = false;
     }
-
-    /** HID 按钮位：0=A(氮气), 3=X(漂移)。表情键按下后走右摇杆轴。 */
-    private int bitFor(String id) {
-        switch (id) {
-            case Prefs.ID_DRIFT: return 3;
-            case Prefs.ID_NITRO: return 0;
-        }
-        return 0;
-    }
-
-    // ------------------------------------------------------------ 拖动
-
-    private final PadViews.DragListener dragListener = new PadViews.DragListener() {
-        @Override public void onDragStart(View v, float rawX, float rawY) {
-            dragId = idOf(v);
-            dragRawX = rawX;
-            dragRawY = rawY;
-            dragMoved = false;
-        }
-        @Override public void onDrag(View v, float rawX, float rawY) {
-            WindowManager.LayoutParams lp = lps.get(dragId);
-            if (lp == null) return;
-            int dx = Math.round(rawX - dragRawX);
-            int dy = Math.round(rawY - dragRawY);
-            dragRawX = rawX;
-            dragRawY = rawY;
-            lp.x += dx;
-            lp.y += dy;
-            dragMoved = true;
-            // 边界保护：控件至少留 1/4 在屏内，拖不丢
-            int[] s = screenSize();
-            int minX = -lp.width * 3 / 4, maxX = s[0] - lp.width / 4;
-            int minY = -lp.height * 3 / 4, maxY = s[1] - lp.height / 4;
-            if (lp.x < minX) lp.x = minX;
-            if (lp.x > maxX) lp.x = maxX;
-            if (lp.y < minY) lp.y = minY;
-            if (lp.y > maxY) lp.y = maxY;
-            try { wm.updateViewLayout(v, lp); } catch (Exception e) { /* ignore */ }
-        }
-        @Override public void onDragEnd(View v) {
-            WindowManager.LayoutParams lp = lps.get(dragId);
-            if (lp == null || dragId == null || !dragMoved) { dragId = null; return; }
-            int[] s = screenSize();
-            float fx = (lp.x + lp.width / 2f) / s[0];
-            float fy = (lp.y + lp.height / 2f) / s[1];
-            Prefs.setPos(OverlayService.this, dragId, fx, fy);
-            dragId = null;
-        }
-    };
 
     // ------------------------------------------------------------ 参数变更 / 旋转
 
     private void applyPrefs() {
-        if (!built) return;
-        int[] s = screenSize();
-        String sel = Prefs.selected(this);
-        boolean hidden = Prefs.hudHidden(this);
-        for (String id : Prefs.CONTROLS) {
-            boolean en = Prefs.enabled(this, id) && !hidden;
-            View v = views.get(id);
-            if (en && v == null) { addControl(id, sel); continue; }
-            if (!en && v != null) { removeView(id); continue; }
-            if (v == null) continue;
-            WindowManager.LayoutParams lp = lps.get(id);
-            if (lp == null) continue;
-            int size = Prefs.sizePx(this, id);
-            lp.width = size;
-            lp.height = size;
-            lp.x = Math.round(Prefs.posX(this, id) * s[0] - size / 2f);
-            lp.y = Math.round(Prefs.posY(this, id) * s[1] - size / 2f);
-            lp.alpha = Prefs.alpha(this, id);
-            if (v instanceof PadViews.StickView) {
-                ((PadViews.StickView) v).setCurve(Prefs.curve(this), Prefs.deadzone(this));
-            }
-            if (v instanceof PadViews.PadView) {
-                PadViews.PadView pv = (PadViews.PadView) v;
-                boolean selNow = editMode && id.equals(sel);
-                if (pv.selected != selNow) {
-                    pv.selected = selNow;
-                    v.invalidate();
-                }
-            }
-            try { wm.updateViewLayout(v, lp); } catch (Exception e) { /* ignore */ }
-        }
-        // 显隐切换按钮本身始终显示
-        View tv = views.get(Prefs.ID_TOGGLE);
-        if (tv == null) {
-            addToggle();
-        } else {
-            WindowManager.LayoutParams tlp = lps.get(Prefs.ID_TOGGLE);
-            if (tlp != null) {
-                int ts = Prefs.sizePx(this, Prefs.ID_TOGGLE);
-                tlp.width = ts;
-                tlp.height = ts;
-                tlp.x = Math.round(Prefs.posX(this, Prefs.ID_TOGGLE) * s[0] - ts / 2f);
-                tlp.y = Math.round(Prefs.posY(this, Prefs.ID_TOGGLE) * s[1] - ts / 2f);
-                try { wm.updateViewLayout(tv, tlp); } catch (Exception e) { /* ignore */ }
-            }
-            if (tv instanceof PadViews.ToggleView) {
-                PadViews.ToggleView tg = (PadViews.ToggleView) tv;
-                if (tg.hudHidden != hidden) {
-                    tg.hudHidden = hidden;
-                    tg.invalidate();
-                }
-            }
-        }
+        if (!built || ov == null) return;
+        ov.setEditMode(editMode);
+        ov.updateAll(this, editMode, Prefs.hudHidden(this));
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
@@ -478,10 +297,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        if (!built) return;
-        h.post(new Runnable() {
-            @Override public void run() { applyPrefs(); }
-        });
+        // 单窗口 MATCH_PARENT：旋转后 WindowManager 自动调整尺寸，比例坐标在 onDraw 中自适应，无需重建
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {

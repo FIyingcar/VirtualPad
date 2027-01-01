@@ -78,6 +78,14 @@ public final class Injector {
                         } else if (cmd[0] == 4) {
                             o.writeByte(4);
                             o.flush();
+                        } else if (cmd[0] == 5) {
+                            // 触摸转发：[5][action][pid][x:short][y:short]
+                            o.writeByte(5);
+                            o.writeByte(cmd[1]);
+                            o.writeByte(cmd[2] & 0x0f);
+                            o.writeShort(cmd[3]);
+                            o.writeShort(cmd[4]);
+                            o.flush();
                         }
                     } catch (Exception e) {
                         android.util.Log.w("vpad", "send fail: " + e);
@@ -177,10 +185,27 @@ public final class Injector {
     public static boolean isUhidOk() { return uhidOk; }
     public static String lastError() { return lastErr; }
 
-    /** 全量复位：释放所有按键与轴（控件窗口被移除/重建时调用，防止按住状态残留）。 */
+    /**
+     * 全量复位：释放所有按键与轴（控件窗口被移除/重建时调用，防止按住状态残留）。
+     */
     public static void sendReset() {
         if (!connected) return;
         QUEUE.offer(new int[]{4});
+    }
+
+    /**
+     * 转发触摸到核心服务的虚拟触摸屏（未落在悬浮控件上的触摸原样还原给游戏）。
+     * nx/ny ∈ [0,1]，为屏幕归一化坐标；action：0=down 1=move 2=up。
+     */
+    public static void sendTouch(int action, int pointerId, float nx, float ny) {
+        if (!connected) return;
+        QUEUE.offer(new int[]{5, action, pointerId, scale01(nx), scale01(ny)});
+    }
+
+    private static int scale01(float v) {
+        if (v > 1f) v = 1f;
+        if (v < 0f) v = 0f;
+        return Math.round(v * 32767f);
     }
 
     /** id: 0 = 左摇杆(转向)，1 = 右摇杆(表情)。x/y ∈ [-1, 1]。 */

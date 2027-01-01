@@ -53,11 +53,43 @@ public class PadServer {
         0x75, 0x08, 0x95, 0x02, 0x81, 0x02, 0xC0
     };
 
-    private static volatile FileDescriptor ufd;
+    /**
+     * 多点触摸屏 HID 描述符（Digitizer/Touch Screen，5 指，Windows 8 式协议 B）。
+     * 坐标逻辑范围 0..32767，Android 输入子系统会线性映射到显示区域。
+     */
+    private static final int[] TOUCH_DESC = buildTouchDesc();
+
+    private static int[] buildTouchDesc() {
+        int[] head = {0x05, 0x0D, 0x09, 0x04, (byte) 0xA1, 0x01,
+                0x09, 0x54, 0x75, 0x08, (byte) 0x95, 0x01, 0x15, 0x00, 0x25, 0x05, 0x81, 0x02};
+        int[] contact = {0x09, 0x22, (byte) 0xA1, 0x02,
+                0x09, 0x42, 0x75, 0x01, (byte) 0x95, 0x01, 0x15, 0x00, 0x25, 0x01, 0x81, 0x02,
+                0x09, 0x32, 0x81, 0x02,
+                0x75, 0x01, (byte) 0x95, 0x06, 0x81, 0x03,
+                0x09, 0x51, 0x75, 0x10, (byte) 0x95, 0x01, 0x15, 0x00, 0x26, (byte) 0xFF, 0x7F, 0x81, 0x02,
+                0x09, 0x30, 0x26, (byte) 0xFF, 0x7F, 0x81, 0x02,
+                0x09, 0x31, 0x26, (byte) 0xFF, 0x7F, 0x81, 0x02,
+                (byte) 0xC0};
+        int[] tail = {0x05, 0x0D, 0x09, 0x55, 0x15, 0x00, 0x26, 0x05, 0x00,
+                0x75, 0x08, (byte) 0x95, 0x01, (byte) 0xB1, 0x02, (byte) 0xC0};
+        int n = head.length + contact.length * 5 + tail.length;
+        int[] r = new int[n];
+        int p = 0;
+        for (int v : head) r[p++] = v & 0xFF;
+        for (int k = 0; k < 5; k++) for (int v : contact) r[p++] = v & 0xFF;
+        for (int v : tail) r[p++] = v & 0xFF;
+        return r;
+    }
+
+    private static volatile FileDescriptor ufd;      // 手柄
+    private static volatile FileDescriptor tfd;      // 触摸屏
     private static volatile boolean uhidOk = false;
+    private static volatile boolean touchOk = false;
     private static final Object LOCK = new Object();
     private static int buttons = 0;           // 15 个按钮位
     private static final int[] AX = new int[4]; // X, Y, RX, RY：-32767..32767
+    // 触摸槽位：[slot] = {x, y, tip}
+    private static final int[][] TOUCH = new int[5][3];
 
     public static void main(String[] args) {
         String token = args.length > 1 ? args[1] : "vpad";
@@ -180,46 +212,55 @@ public class PadServer {
     }
 
     private static void uhidCreate() {
+        ufd = createDevice("Xbox 360 Controller", DESC, 0x045e, 0x028e);
+        uhidOk = ufd != null;
+        if (!uhidOk) log("gamepad create failed");
+        tfd = createDevice("Virtual Touchscreen", TOUCH_DESC, 0x1234, 0x5678);
+        touchOk = tfd != null;
+        if (!touchOk) log("touchscreen create failed");
+        try { Thread.sleep(300); } catch (Exception ignored) { }
+    }
+
+    private static FileDescriptor createDevice(String name, int[] desc, int vid, int pid) {
         try {
             FileDescriptor fd = Os.open("/dev/uhid", OsConstants.O_RDWR, 0);
-            byte[] desc = new byte[DESC.length];
-            for (int i = 0; i < DESC.length; i++) desc[i] = (byte) DESC[i];
+            byte[] d = new byte[desc.length];
+            for (int i = 0; i < desc.length; i++) d[i] = (byte) desc[i];
 
-            ByteBuffer b = ByteBuffer.allocate(4 + 128 + 64 + 64 + 2 + 2 + 16 + desc.length)
+            ByteBuffer b = ByteBuffer.allocate(4 + 128 + 64 + 64 + 2 + 2 + 16 + d.length)
                     .order(ByteOrder.LITTLE_ENDIAN);
             b.putInt(UHID_CREATE2);
-            b.put("Xbox 360 Controller".getBytes());
+            b.put(name.getBytes());
             b.position(4 + 128);          // phys[64] 留空
             b.position(4 + 128 + 64);     // uniq[64] 留空
             b.position(4 + 128 + 64 + 64);
-            b.putShort((short) desc.length); // rd_size
-            b.putShort((short) 3);           // bus = BUS_USB
-            b.putInt(0x045e);                // vendor
-            b.putInt(0x028e);                // product
-            b.putInt(0x0110);                // version
-            b.putInt(0);                     // country
-            b.put(desc);
+            b.putShort((short) d.length); // rd_size
+            b.putShort((short) 3);        // bus = BUS_USB
+            b.putInt(vid);                // vendor
+            b.putInt(pid);                // product
+            b.putInt(0x0110);             // version
+            b.putInt(0);                  // country
+            b.put(d);
             Os.write(fd, b.array(), 0, b.position());
-            ufd = fd;
-            uhidOk = true;
 
             // 内核会向创建者回发 UHID_START/OUTPUT 等事件，必须持续读取，否则队列会满
+            final FileDescriptor f = fd;
             Thread rd = new Thread(new Runnable() {
                 @Override public void run() {
                     byte[] buf = new byte[4380];
                     try {
                         while (true) {
-                            if (Os.read(ufd, buf, 0, buf.length) < 0) break;
+                            if (Os.read(f, buf, 0, buf.length) < 0) break;
                         }
                     } catch (Exception e) { /* 设备被销毁时退出 */ }
                 }
-            }, "uhid-read");
+            }, "uhid-read-" + name);
             rd.setDaemon(true);
             rd.start();
-            Thread.sleep(300);
+            return fd;
         } catch (Throwable t) {
-            uhidOk = false;
-            log("uhid create failed: " + t);
+            log("uhid create failed (" + name + "): " + t);
+            return null;
         }
     }
 
@@ -247,6 +288,35 @@ public class PadServer {
         synchronized (LOCK) {
             buttons = 0;
             for (int i = 0; i < 4; i++) AX[i] = 0;
+            for (int[] t : TOUCH) t[2] = 0;   // 触摸全部抬起
+        }
+        sendTouchReport();
+    }
+
+    /** 构造并发送多点触摸 HID 报告（协议 B：count + 每指 tip/inrange/id/x/y）。 */
+    private static void sendTouchReport() {
+        FileDescriptor fd = tfd;
+        if (fd == null || !touchOk) return;
+        synchronized (LOCK) {
+            try {
+                int count = 0;
+                for (int[] t : TOUCH) if (t[2] != 0) count++;
+                ByteBuffer b = ByteBuffer.allocate(1 + 5 * 7).order(ByteOrder.LITTLE_ENDIAN);
+                b.put((byte) count);
+                for (int i = 0; i < 5; i++) {
+                    int tip = TOUCH[i][2] != 0 ? 0x03 : 0x00;   // tip | in-range
+                    b.put((byte) tip);
+                    b.putShort((short) (i + 1));                // contact id（槽位固定）
+                    b.putShort((short) TOUCH[i][0]);
+                    b.putShort((short) TOUCH[i][1]);
+                }
+                ByteBuffer w = ByteBuffer.allocate(2 + b.position()).order(ByteOrder.LITTLE_ENDIAN);
+                w.putShort((short) b.position());
+                w.put(b.array(), 0, b.position());
+                Os.write(fd, w.array(), 0, w.position());
+            } catch (Exception e) {
+                touchOk = false;
+            }
         }
     }
 
@@ -297,6 +367,20 @@ public class PadServer {
                     // 全量复位（不退出）：控件窗口被移除/重建时 App 会发，防止按住状态残留
                     resetInput();
                     send();
+                } else if (cmd == 5) {
+                    // 触摸转发：[5][action][pid][x:short][y:short]，x/y ∈ 0..32767
+                    int action = in.read();
+                    int pid = in.read();
+                    int x = in.readShort() & 0xFFFF;
+                    int y = in.readShort() & 0xFFFF;
+                    if (pid >= 0 && pid < 5) {
+                        synchronized (LOCK) {
+                            TOUCH[pid][0] = x;
+                            TOUCH[pid][1] = y;
+                            TOUCH[pid][2] = action == 2 ? 0 : 1;
+                        }
+                        sendTouchReport();
+                    }
                 } else {
                     // 未知指令，忽略
                 }
