@@ -153,18 +153,8 @@ public class PadTouchController {
         android.util.Log.i("vpad", "vote best=" + best + " dist=" + dist + " hyp=" + hyp
                 + " votes=" + votes[best]);
         if (dist > 30f) return;     // 只有几乎完全重合才算数
-        if (best == hyp) {
-            votes[best] = 2;
-            return;
-        }
-        if (best == voteHyp) votes[best]++;
-        else { voteHyp = best; votes[best] = 1; }
-        if (votes[best] >= 3) {     // 连续 3 次按下都指向同一候选才切换
-            hyp = best;
-            for (int i = 0; i < 8; i++) votes[i] = 0;
-            votes[best] = 2;
-            try { sink.persistHyp(best); } catch (Throwable t) { /* ignore */ }
-        }
+        // 2027-01-02 停用自动校准写库：本机横屏映射恒为 0，而投票在多指 / probe 与原始帧错拍时
+        // 仍可能把 1 投出来并写盘，整片控件就错位断触（已发生两次）。此后不再运行时改 touch_hyp。
     }
 
     // ------------------------------------------------------------ 原始触摸流入口（主线程）
