@@ -95,26 +95,33 @@ public class PadServer {
         String token = args.length > 1 ? args[1] : "vpad";
         int port = args.length > 2 ? Integer.parseInt(args[2]) : 47832;
 
-        killOld();
-        uhidCreate();
-        startWatchdog();
-
+        // 先抢端口：抢到 = 没有活着的旧实例，直接起；抢不到=可能有实例在跑，
+        // 先握手探测——健康就安静退出（不拆台），不健康才杀旧重建。
+        // 以前每次拉起都无条件 killOld()，把刚建好的手柄连人带设备杀掉重来，
+        // 游戏里就是手柄反复断开重连（好一会儿坏一会儿）。
         ServerSocket ss = null;
-        for (int attempt = 0; attempt < 6 && ss == null; attempt++) {
+        for (int attempt = 0; attempt < 5 && ss == null; attempt++) {
             try {
                 ServerSocket s = new ServerSocket();
                 s.setReuseAddress(true);
                 s.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 4);
                 ss = s;
             } catch (Exception e) {
-                log("tcp bind failed (try " + attempt + "): " + e);
-                try { Thread.sleep(400); } catch (Exception ignored) { /* ignore */ }
+                if (probeHealthy(port, token)) {
+                    log("another healthy instance already serving, exit");
+                    return;
+                }
+                log("stale instance on port " + port + ", killing: " + e);
+                killOld();
+                try { Thread.sleep(350); } catch (Exception ignored) { /* ignore */ }
             }
         }
         if (ss == null) {
             log("give up: port " + port + " busy");
             System.exit(1);
         }
+        uhidCreate();
+        startWatchdog();
         log("pad server ready, uhid=" + uhidOk);
         while (true) {
             try {
@@ -124,6 +131,23 @@ public class PadServer {
                 log("accept/handle error: " + e);
                 try { Thread.sleep(200); } catch (Exception ignored) { /* ignore */ }
             }
+        }
+    }
+
+    /** 探测端口上的已有实例是否健康（能完成 token 握手且手柄已就绪）。 */
+    private static boolean probeHealthy(int port, String token) {
+        try {
+            Socket s = new Socket();
+            s.connect(new InetSocketAddress("127.0.0.1", port), 600);
+            s.setTcpNoDelay(true);
+            DataOutputStream out = new DataOutputStream(s.getOutputStream());
+            out.writeUTF(token);
+            out.flush();
+            int r = s.getInputStream().read();
+            try { s.close(); } catch (Exception ignored) { /* ignore */ }
+            return r == 1;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -141,6 +165,17 @@ public class PadServer {
             @Override public void run() {
                 while (true) {
                     try { Thread.sleep(3000); } catch (Exception e) { return; }
+                    // 设备自愈：某块虚拟设备写失败/创建失败时原地重建，不用重启整个进程（游戏不闪断）
+                    if (!uhidOk) {
+                        ufd = createDevice("Xbox 360 Controller", DESC, 0x045e, 0x028e);
+                        uhidOk = ufd != null;
+                        log("watchdog: gamepad recreate -> " + uhidOk);
+                    }
+                    if (!touchOk) {
+                        tfd = createDevice("Virtual Touchscreen", TOUCH_DESC, 0x1234, 0x5678);
+                        touchOk = tfd != null;
+                        log("watchdog: touchscreen recreate -> " + touchOk);
+                    }
                     boolean alive = appAlive();
                     if (!alive && !clientSeen
                             && SystemClock.elapsedRealtime() - bornAt > 10000) {

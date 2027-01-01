@@ -38,6 +38,9 @@ public class PadOverlayView extends View {
         boolean enabled;
         // 运行时
         boolean pressed;
+        boolean longFired;   // 表情键：长按已触发（Y 键按住中）
+        boolean cancelled;   // 表情键：手指滑走，这次手势作废
+        float downX, downY;  // 按下位置（判断滑动偏移）
         float knobX, knobY;
         int pointer = -1;
         boolean selected;
@@ -49,11 +52,20 @@ public class PadOverlayView extends View {
         float cy(int h) { return fy * h; }
     }
 
+    /**
+     * 表情键按官方手柄映射（A9 游戏控制器操作页）：
+     *   点按 = 切换表情 → 右摇杆向右拨一下再回中；
+     *   长按 = 触发表情 → 按住 Y 键（HID bit 4），松手释放。
+     */
+    private static final int BTN_EMO_Y = 4;
+    private static final long EMO_HOLD_MS = 420;
+
     private final List<Ctrl> cs = new ArrayList<>();
     private boolean editMode;
     private boolean hudHidden;
     private float[] curve = {0f, 0.25f, 0.5f, 0.75f, 1f};
     private float dz = 0.06f;
+    private Runnable emoHoldRun;
 
     private final Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint knobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -198,8 +210,28 @@ public class PadOverlayView extends View {
         forwardUp(pid, x, y);          // 之前转发到虚拟屏的手指先抬起
         bound.put(pid, c);
         c.pointer = pid;
-        if (c.kind == K_STEER || c.kind == K_EMO) {
+        if (c.kind == K_STEER) {
             updateKnob(c, x, y);
+        } else if (c.kind == K_EMO) {
+            // 表情键：按下先不动作，看是点按（切换表情）还是长按（触发表情）
+            c.pressed = true;
+            c.longFired = false;
+            c.cancelled = false;
+            c.downX = x;
+            c.downY = y;
+            buzz();
+            final Ctrl fc = c;
+            if (emoHoldRun != null) removeCallbacks(emoHoldRun);
+            emoHoldRun = new Runnable() {
+                @Override public void run() {
+                    if (fc.pressed && fc.pointer >= 0 && !fc.cancelled) {
+                        fc.longFired = true;
+                        if (button != null) button.onButton(BTN_EMO_Y, true);
+                        invalidate();
+                    }
+                }
+            };
+            postDelayed(emoHoldRun, EMO_HOLD_MS);
         } else if (c.kind == K_NITRO || c.kind == K_DRIFT) {
             c.pressed = true;
             buzz();
@@ -220,15 +252,36 @@ public class PadOverlayView extends View {
                 c.pressed = false;
                 if (button != null) button.onButton(c.bit, false);
             }
+        } else if (c.kind == K_EMO) {
+            endEmo(c, true);
         } else if (c.kind == K_STEER) {
             c.knobX = 0;
             c.knobY = 0;
             if (steer != null) steer.onStick(0f, 0f);
-        } else if (c.kind == K_EMO) {
-            c.knobX = 0;
-            c.knobY = 0;
-            if (emo != null) emo.onAxis(0f, 0f);
         }
+    }
+
+    /** 表情键手势结束：长按过 → 松 Y；点按 → 右摇杆拨一下切换表情；滑走作废 → 什么都不做。 */
+    private void endEmo(Ctrl c, boolean fire) {
+        if (emoHoldRun != null) {
+            removeCallbacks(emoHoldRun);
+            emoHoldRun = null;
+        }
+        if (!c.pressed) return;
+        c.pressed = false;
+        if (c.longFired) {
+            c.longFired = false;
+            if (fire && button != null) button.onButton(BTN_EMO_Y, false);
+        } else if (fire && !c.cancelled) {
+            if (emo != null) emo.onAxis(0.9f, 0f);
+            postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (emo != null) emo.onAxis(0f, 0f);
+                }
+            }, 110);
+        }
+        c.cancelled = false;
+        invalidate();
     }
 
     private void updateKnob(Ctrl c, float x, float y) {
@@ -241,22 +294,13 @@ public class PadOverlayView extends View {
         c.knobX = dx * cl;
         c.knobY = dy * cl;
         float mag = Math.min(1f, dist / r);
-        if (c.kind == K_STEER) {
-            float out = Prefs.evalCurve(curve, dz, mag);
-            float ox = 0f, oy = 0f;
-            if (dist > 1e-3f) {
-                ox = dx / dist * out;
-                oy = dy / dist * out;
-            }
-            if (steer != null) steer.onStick(ox, oy);
-        } else {
-            if (mag > 0.14f && dist > 1e-3f) {
-                float out = (mag - 0.14f) / (1f - 0.14f);
-                if (emo != null) emo.onAxis(dx / dist * out, dy / dist * out);
-            } else if (emo != null) {
-                emo.onAxis(0f, 0f);
-            }
+        float out = Prefs.evalCurve(curve, dz, mag);
+        float ox = 0f, oy = 0f;
+        if (dist > 1e-3f) {
+            ox = dx / dist * out;
+            oy = dy / dist * out;
         }
+        if (steer != null) steer.onStick(ox, oy);
     }
 
     /**
@@ -327,21 +371,31 @@ public class PadOverlayView extends View {
         }
         Ctrl c = bound.get(pid);
         if (c != null) {
-            // 已绑定：摇杆跟手；按钮/摇杆移出范围则释放，之后可滑动触发别的控件
+            // 已绑定：摇杆跟手；按钮移出范围则释放，之后可滑动触发别的控件
             int w = getWidth(), h = getHeight();
             float dx = x - c.cx(w), dy = y - c.cy(h);
             float dist2 = dx * dx + dy * dy;
             float rad = c.size / 2f + 8;
             if (c.kind == K_NITRO || c.kind == K_DRIFT) {
                 if (dist2 > rad * rad) release(pid, true);
-            } else if (c.kind == K_STEER || c.kind == K_EMO) {
+            } else if (c.kind == K_STEER) {
                 if (dist2 > rad * rad) release(pid, true);
                 else updateKnob(c, x, y);
+            } else if (c.kind == K_EMO) {
+                // 表情键：手指滑出按下点超过阈值作废这次手势（不触发长按、也不触发点按）
+                if (!c.longFired && !c.cancelled) {
+                    float mdx = x - c.downX, mdy = y - c.downY;
+                    float slop = 24f * getResources().getDisplayMetrics().density;
+                    if (mdx * mdx + mdy * mdy > slop * slop) {
+                        c.cancelled = true;
+                        if (emoHoldRun != null) { removeCallbacks(emoHoldRun); emoHoldRun = null; }
+                    }
+                }
             }
         } else {
-            // 滑动触发：未绑定的手指滑到控件上即触发
+            // 滑动触发：未绑定的手指滑到控件上即触发（表情键除外：滑过不误触）
             Ctrl h = hit(x, y);
-            if (h != null && h.kind != K_TOGGLE) {
+            if (h != null && h.kind != K_TOGGLE && h.kind != K_EMO) {
                 bind(pid, h, x, y);
             } else {
                 forwardMove(pid, x, y);
@@ -441,8 +495,7 @@ public class PadOverlayView extends View {
                     PadViews.drawStick(cv, pt, knobPaint, cx, cy, r, c.knobX, c.knobY, d);
                     break;
                 case K_EMO:
-                    if (c.pressed) PadViews.drawEmoStick(cv, pt, cx, cy, r, c.knobX, c.knobY, d);
-                    else PadViews.drawSmiley(cv, pt, cx, cy, r, false, d);
+                    PadViews.drawSmiley(cv, pt, cx, cy, r, c.pressed, d);
                     break;
                 case K_NITRO:
                     PadViews.drawBottle(cv, pt, cx, cy, r, c.pressed, d);

@@ -140,27 +140,40 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     // ------------------------------------------------------------ 显示条件判断
 
     private boolean coreWanted = false;
+    /** 游戏离开前台后的宽限期计时（防止瞬时前台切换反复拆建虚拟手柄）。 */
+    private long gameAbsentAt = 0;
+    private static final long CORE_GRACE_MS = 25000;
 
     private void tick() {
         boolean interactive = power != null && power.isInteractive();
         boolean landscape = isLandscape();
         String fg = interactive ? queryForeground() : null;
-        boolean game = interactive && landscape && isGamePkg(fg);
+        boolean gameFg = interactive && isGamePkg(fg);
 
-        // 只在狂野飙车9 位于前台时启动虚拟手柄设备；它退到后台就销毁设备。
-        // 若设备创建失败（uhid 异常），同样持续重试拉起，避免"连接在但手柄不存在"的假活状态。
-        if (isGamePkg(fg)) {
+        // 核心生命周期：游戏在前台就确保虚拟手柄在跑；离开后给 25 秒宽限期。
+        // 之前是「不在游戏前台就立刻拆掉手柄」——切个通知/弹窗/焦点瞬间变化就拆一次，
+        // 回来又重新建，游戏里表现为手柄一会儿好使一会儿抽风。
+        if (gameFg) {
+            gameAbsentAt = 0;
             if (!coreWanted) {
                 Injector.start(this);
                 coreWanted = true;
             }
             if (!Injector.isConnected() || !Injector.isUhidOk()) Core.ensureStarted(this);
         } else if (coreWanted || Injector.isConnected()) {
-            Injector.stop();
-            coreWanted = false;
+            if (gameAbsentAt == 0) gameAbsentAt = android.os.SystemClock.uptimeMillis();
+            if (android.os.SystemClock.uptimeMillis() - gameAbsentAt > CORE_GRACE_MS) {
+                Injector.stop();
+                coreWanted = false;
+                gameAbsentAt = 0;
+            }
         }
 
-        boolean show = game && !dialogOpen;
+        // 悬浮层只在核心就绪（已连接且手柄创建成功）时显示：
+        // 核心没就绪时若还挂着全屏窗，触摸会被吞掉又发不出去，游戏自己的按钮全“死”；
+        // 隐藏后游戏回到原生触控，核心恢复后悬浮层自动回来。
+        boolean coreUp = Injector.isConnected() && Injector.isUhidOk();
+        boolean show = gameFg && landscape && coreUp && !dialogOpen;
 
         // 防抖：连续 2 次轮询状态一致才真正切换，避免游戏切页/旋转瞬间闪烁
         if (show != showTarget) {
