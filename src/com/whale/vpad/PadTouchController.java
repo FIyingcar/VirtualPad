@@ -27,6 +27,8 @@ public class PadTouchController {
         void axis(int id, float x, float y);
         void toggleHud();
         void buzz();
+        /** 映射校准出新的候选（0..7）时回调，供持久化，重建控件后不用重学。 */
+        void persistHyp(int hyp);
     }
 
     /** 一个控件。 */
@@ -64,15 +66,23 @@ public class PadTouchController {
     private float[] lastU = new float[0];
     private float[] lastV = new float[0];
     private long lastRawAt = 0;
+    private float pendX = Float.NaN, pendY = Float.NaN;
+    private long pendAt = 0;
 
     private final float[] tmp = new float[2];
 
     public PadTouchController(Sink sink, float[] curve, float dz, float screenW, float screenH) {
+        this(sink, curve, dz, screenW, screenH, 0);
+    }
+
+    public PadTouchController(Sink sink, float[] curve, float dz, float screenW, float screenH,
+                              int startHyp) {
         this.sink = sink;
         this.curve = curve;
         this.dz = dz;
         this.screenW = screenW;
         this.screenH = screenH;
+        if (startHyp >= 0 && startHyp < 8) hyp = startHyp;
     }
 
     public void addItem(Item it) { items.add(it); }
@@ -102,8 +112,19 @@ public class PadTouchController {
 
     /** 控件窗口收到真实触摸时（坐标准确），用来校准原始坐标的映射方向。 */
     public void onProbe(int action, float sx, float sy) {
+        long now = SystemClock.uptimeMillis();
+        if (lastIds.length == 0 || now - lastRawAt > 250) {
+            // 窗口触摸事件常比核心上报的原始帧先到（或快速点按没有 MOVE），先记下等下一帧再比
+            pendX = sx;
+            pendY = sy;
+            pendAt = now;
+            return;
+        }
+        vote(sx, sy);
+    }
+
+    private void vote(float sx, float sy) {
         if (lastIds.length == 0) return;
-        if (SystemClock.uptimeMillis() - lastRawAt > 250) return;
         int best = -1;
         float bestD = Float.MAX_VALUE;
         for (int k = 0; k < 8; k++) {
@@ -129,6 +150,7 @@ public class PadTouchController {
             hyp = best;
             for (int i = 0; i < 8; i++) votes[i] = 0;
             votes[best] = 2;
+            try { sink.persistHyp(best); } catch (Throwable t) { /* ignore */ }
         }
     }
 
@@ -140,6 +162,11 @@ public class PadTouchController {
         lastV = v;
         long now = SystemClock.uptimeMillis();
         lastRawAt = now;
+        if (!Float.isNaN(pendX) && now - pendAt < 300) {
+            float px = pendX, py = pendY;
+            pendX = Float.NaN;
+            vote(px, py);
+        }
 
         int n = ids.length;
         float[][] pos = new float[n][2];

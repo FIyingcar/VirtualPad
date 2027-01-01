@@ -55,6 +55,10 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private static final long POLL_MS = 400;
 
     private WindowManager wm;
+    /** 实际用于添加/移除控件小窗的 WindowManager（无障碍模式下是 VpadA11yService 的）。 */
+    private WindowManager keyWm;
+    /** 当前是否用无障碍悬浮窗（TYPE_ACCESSIBILITY_OVERLAY）显示控件。 */
+    private boolean a11yMode = false;
     private PowerManager power;
     private UsageStatsManager usm;
     private final java.util.ArrayList<View> keys = new java.util.ArrayList<>();
@@ -107,6 +111,8 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         Prefs.setShouldRun(this, true);
         startFg();
         scheduleJob();
+        // 无障碍服务未启用时尝试用 root 自动补上（控件用无障碍悬浮窗，游戏画面不会泛白）
+        if (Core.ensureA11yEnabled(this)) a11yAskedAt = android.os.SystemClock.uptimeMillis();
         h.removeCallbacks(poll);
         h.post(poll);
         return START_STICKY;
@@ -185,6 +191,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         // 隐藏后游戏回到原生触控，核心恢复后悬浮层自动回来。
         boolean coreUp = Injector.isConnected() && Injector.isUhidOk();
         boolean show = gameFg && landscape && coreUp && !dialogOpen;
+        boolean wantA11y = a11yWanted();
 
         // 防抖：连续 2 次轮询状态一致才真正切换，避免游戏切页/旋转瞬间闪烁
         if (show != showTarget) {
@@ -197,11 +204,43 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         boolean target = showTarget;
 
         if (target) {
-            if (!built) buildAll();
+            if (!built) {
+                // 无障碍服务已启用（或刚请求自动开启）但还没绑定完成时先等它，最多等 3 秒，
+                // 避免先用普通悬浮窗建一遍再重建成无障碍悬浮窗——那一下会让 ColorOS 的
+                // 画质规则来回切，画面闪一下白。
+                long sinceAsk = a11yAskedAt > 0
+                        ? android.os.SystemClock.uptimeMillis() - a11yAskedAt : Long.MAX_VALUE;
+                boolean mayGetA11y = wantA11y || sinceAsk < 4000;
+                if (mayGetA11y && VpadA11yService.inst == null) {
+                    if (a11yWaitStart == 0) a11yWaitStart = android.os.SystemClock.uptimeMillis();
+                    if (android.os.SystemClock.uptimeMillis() - a11yWaitStart < 3000) return;
+                }
+                a11yWaitStart = 0;
+                buildAll();
+            }
         } else if (built) {
             removeAll();
             built = false;
         }
+    }
+
+    private long a11yWaitStart = 0;
+    private long a11yAskedAt = 0;
+
+    /** 无障碍服务是否已在系统设置里启用（服务刚启动还没绑定时也能判断）。 */
+    private boolean a11yWanted() {
+        if (VpadA11yService.inst != null) return true;
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled != null) {
+                String me = getPackageName() + "/" + VpadA11yService.class.getName();
+                for (String s : enabled.split(":")) {
+                    if (s.trim().equalsIgnoreCase(me)) return true;
+                }
+            }
+        } catch (Throwable t) { /* ignore */ }
+        return false;
     }
 
     private String fgCache = null;
@@ -291,19 +330,50 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
                     }
                 } catch (Throwable t) { /* ignore */ }
             }
+            @Override public void persistHyp(int hyp) {
+                Prefs.setTouchHyp(OverlayService.this, hyp);
+            }
         };
-        ctrl = new PadTouchController(sink, Prefs.curve(this), Prefs.deadzone(this), sz[0], sz[1]);
+        ctrl = new PadTouchController(sink, Prefs.curve(this), Prefs.deadzone(this), sz[0], sz[1],
+                Math.max(0, Prefs.touchHyp(this)));
+        WindowManager useWm = wm;
+        int winType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        // 无障碍悬浮窗（与 Scene 监视器同类）不会被 ColorOS Osense 记为第三方悬浮小窗，
+        // 避免系统据此切换显示面板特性导致游戏画面发白。未开启无障碍时回落到普通悬浮窗。
+        if (VpadA11yService.inst != null) {
+            try {
+                WindowManager awm = (WindowManager) VpadA11yService.inst.getSystemService(WINDOW_SERVICE);
+                if (awm != null) {
+                    useWm = awm;
+                    winType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+                }
+            } catch (Throwable t) { /* 回落 */ }
+        }
+        keyWm = useWm;
+        a11yMode = (useWm != wm);
         for (String id : Prefs.CONTROLS) {
             if (hidden || !Prefs.enabled(this, id)) continue;
-            addKey(id, sz, hidden);
+            addKey(id, sz, hidden, useWm, winType);
         }
-        addKey(Prefs.ID_TOGGLE, sz, hidden);   // 眼睛始终显示
+        addKey(Prefs.ID_TOGGLE, sz, hidden, useWm, winType);   // 眼睛始终显示
         built = true;
         Injector.setTouchStream(true);         // 开启核心原始触摸流推送（悬停触发的数据来源）
     }
 
+    /** 无障碍服务开启/关闭时由 VpadA11yService 通知：重建控件小窗（换窗口类型）。 */
+    public void onA11yChanged() {
+        h.post(new Runnable() {
+            @Override public void run() {
+                if (!built) return;
+                boolean wantA11y = VpadA11yService.inst != null;
+                if (wantA11y == a11yMode) return;
+                applyPrefs();
+            }
+        });
+    }
+
     /** 给单个控件建一个恰好包住它的小悬浮窗：只做显示与拦截触摸，输入逻辑由原始触摸流驱动。 */
-    private void addKey(String id, int[] sz, boolean hidden) {
+    private void addKey(String id, int[] sz, boolean hidden, WindowManager target, int winType) {
         int kind;
         if (Prefs.ID_STEER.equals(id)) kind = PadKeyView.KIND_STEER;
         else if (Prefs.ID_NITRO.equals(id)) kind = PadKeyView.KIND_NITRO;
@@ -344,7 +414,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 win, win,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                winType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
@@ -355,7 +425,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         lp.x = cx - win / 2;
         lp.y = cy - win / 2;
         try {
-            wm.addView(v, lp);
+            target.addView(v, lp);
             keys.add(v);
         } catch (Exception e) { /* ignore */ }
     }
@@ -368,11 +438,13 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         Injector.setTouchStream(false);
         if (!keys.isEmpty()) {
             Injector.sendReset();   // 窗口移除时复位所有按键/摇杆状态
+            WindowManager rm = keyWm != null ? keyWm : wm;
             for (View v : keys) {
-                try { wm.removeView(v); } catch (Exception e) { /* ignore */ }
+                try { rm.removeView(v); } catch (Exception e) { /* ignore */ }
             }
             keys.clear();
         }
+        keyWm = null;
         built = false;
     }
 

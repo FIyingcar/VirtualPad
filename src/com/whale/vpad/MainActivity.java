@@ -39,8 +39,8 @@ public class MainActivity extends Activity {
     };
 
     private final Handler h = new Handler(Looper.getMainLooper());
-    private TextView tvPill, tvOverlayVal, tvUsageVal, tvShizukuVal, tvCoreVal;
-    private View dotOverlay, dotUsage, dotShizuku, dotCore;
+    private TextView tvPill, tvOverlayVal, tvUsageVal, tvShizukuVal, tvA11yVal, tvCoreVal;
+    private View dotOverlay, dotUsage, dotShizuku, dotA11y, dotCore;
     private boolean pendingStart = false;
 
     private final Shizuku.OnRequestPermissionResultListener permListener =
@@ -173,6 +173,17 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { onShizukuRow(); }
         });
         tvShizukuVal = (TextView) ((View) dotShizuku.getParent()).getTag();
+        dotA11y = addRow(card, "无障碍悬浮层", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    toast("在「已下载的服务」里开启 A9摇杆悬浮层");
+                } catch (Exception e) {
+                    toast("无法打开无障碍设置");
+                }
+            }
+        });
+        tvA11yVal = (TextView) ((View) dotA11y.getParent()).getTag();
         dotCore = addRow(card, "核心服务", new View.OnClickListener() {
             @Override public void onClick(View v) { onCoreRow(); }
         });
@@ -208,7 +219,7 @@ public class MainActivity extends Activity {
         l2.leftMargin = dp(6);
         row.addView(bKeep, l2);
 
-        TextView hint = text("服务随应用常驻：狂野飙车9 横屏在前台时自动显示按键并启动虚拟手柄，离开自动隐藏。", 12, Ui.SUB, false);
+        TextView hint = text("服务随应用常驻：狂野飙车9 横屏在前台时自动显示按键并启动虚拟手柄。开启无障碍悬浮层可避免游戏画面发白。", 12, Ui.SUB, false);
         hint.setPadding(dp(4), dp(18), dp(4), 0);
         root.addView(hint);
 
@@ -276,6 +287,12 @@ public class MainActivity extends Activity {
             setRow(dotShizuku, tvShizukuVal, true, "已连接 · " + extra, Ui.GOOD);
         }
 
+        if (hasA11yEnabled()) {
+            setRow(dotA11y, tvA11yVal, true, "已开启", Ui.GOOD);
+        } else {
+            setRow(dotA11y, tvA11yVal, false, "未开启", Ui.WARN);
+        }
+
         if (coreOk) {
             setRow(dotCore, tvCoreVal, true, "已连接", Ui.GOOD);
         } else if (coreLinked) {
@@ -300,6 +317,22 @@ public class MainActivity extends Activity {
         dot.setBackground(Ui.oval(color));
         val.setText(text);
         val.setTextColor(ok ? Ui.SUB : color);
+    }
+
+    /** 无障碍服务是否已启用（用 secure 设置判断，服务刚连上时也准确）。 */
+    private boolean hasA11yEnabled() {
+        if (VpadA11yService.inst != null) return true;
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled != null) {
+                String me = getPackageName() + "/" + VpadA11yService.class.getName();
+                for (String s : enabled.split(":")) {
+                    if (s.equalsIgnoreCase(me)) return true;
+                }
+            }
+        } catch (Throwable t) { /* ignore */ }
+        return false;
     }
 
     private boolean hasUsageAccess() {

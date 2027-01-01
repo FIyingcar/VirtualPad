@@ -300,6 +300,19 @@ public final class Prefs {
         sp(c).edit().putString("sel", id).apply();
     }
 
+    // ---------- 触摸原始坐标映射（8 种候选里的哪一个，-1=尚未校准） ----------
+
+    public static int touchHyp(Context c) {
+        int v = sp(c).getInt("touch_hyp", -1);
+        return (v >= 0 && v < 8) ? v : -1;
+    }
+
+    public static void setTouchHyp(Context c, int hyp) {
+        if (hyp < 0 || hyp >= 8) return;
+        if (sp(c).getInt("touch_hyp", -1) == hyp) return;
+        sp(c).edit().putInt("touch_hyp", hyp).apply();
+    }
+
     public static boolean shouldRun(Context c) {
         return sp(c).getBoolean("should_run", false);
     }
