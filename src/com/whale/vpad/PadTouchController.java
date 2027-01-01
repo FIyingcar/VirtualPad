@@ -65,10 +65,6 @@ public class PadTouchController {
     private float[] lastV = new float[0];
     private long lastRawAt = 0;
 
-    // 控件重建时仍按在屏幕上的手指：屏蔽到抬起为止，避免刚点完眼睛/按钮就被新控件重复触发
-    private final List<Integer> blocked = new ArrayList<>();
-    private boolean firstFrame = true;
-
     private final float[] tmp = new float[2];
 
     public PadTouchController(Sink sink, float[] curve, float dz, float screenW, float screenH) {
@@ -146,13 +142,6 @@ public class PadTouchController {
         lastRawAt = now;
 
         int n = ids.length;
-        if (firstFrame) {
-            firstFrame = false;
-            for (int i = 0; i < n; i++) blocked.add(ids[i]);
-        }
-        for (int i = blocked.size() - 1; i >= 0; i--) {
-            if (indexOf(ids, blocked.get(i)) < 0) blocked.remove(i);
-        }
         float[][] pos = new float[n][2];
         for (int i = 0; i < n; i++) {
             map(hyp, u[i], v[i], tmp);
@@ -227,7 +216,6 @@ public class PadTouchController {
             if (it.owner >= 0) continue;
             int fi = -1;
             for (int i = 0; i < n; i++) {
-                if (blocked.contains(ids[i])) continue;
                 if (ownerOf(ids[i]) != null) continue;   // 这根手指已经被别的控件占用
                 float dx = pos[i][0] - it.cx, dy = pos[i][1] - it.cy;
                 if (dx * dx + dy * dy <= it.r * it.r) { fi = i; break; }
