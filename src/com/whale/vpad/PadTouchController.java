@@ -112,9 +112,15 @@ public class PadTouchController {
 
     /** 控件窗口收到真实触摸时（坐标准确），用来校准原始坐标的映射方向。 */
     public void onProbe(int action, float sx, float sy) {
+        // 只在按下瞬间投票：按下时手指还没动，窗口坐标与原始触摸帧才严格对得上；
+        // 滑动中的 MOVE/UP 相对原始帧有滞后，会投出上下翻转之类的错误方向，
+        // 一旦写库变成 touch_hyp 错值，摇杆就整个错位（触摸没反应）。
+        if (action != android.view.MotionEvent.ACTION_DOWN) return;
         long now = SystemClock.uptimeMillis();
-        if (lastIds.length == 0 || now - lastRawAt > 250) {
-            // 窗口触摸事件常比核心上报的原始帧先到（或快速点按没有 MOVE），先记下等下一帧再比
+        android.util.Log.i("vpad", "probe sx=" + sx + " sy=" + sy + " n=" + lastIds.length
+                + " dt=" + (now - lastRawAt));
+        if (lastIds.length == 0 || now - lastRawAt > 120) {
+            // 窗口触摸事件偶发比核心上报的原始帧先到：先记下等下一帧再比
             pendX = sx;
             pendY = sy;
             pendAt = now;
@@ -124,7 +130,7 @@ public class PadTouchController {
     }
 
     private void vote(float sx, float sy) {
-        if (lastIds.length == 0) return;
+        if (lastIds.length == 0 || lastIds.length > 2) return;   // 多指时归属不清，不投
         int best = -1;
         float bestD = Float.MAX_VALUE;
         for (int k = 0; k < 8; k++) {
@@ -139,7 +145,9 @@ public class PadTouchController {
         }
         if (best < 0) return;
         float dist = (float) Math.sqrt(bestD);
-        if (dist > 140f) return;     // 明显对不上，不投票
+        android.util.Log.i("vpad", "vote best=" + best + " dist=" + dist + " hyp=" + hyp
+                + " votes=" + votes[best]);
+        if (dist > 70f) return;     // 明显对不上，不投票
         if (best == hyp) {
             votes[best] = 2;
             return;

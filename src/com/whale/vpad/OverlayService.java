@@ -460,6 +460,9 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     @Override public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
         if (!built) return;
         if ("token".equals(key) || "should_run".equals(key)) return;
+        // touch_hyp 是触摸方向校准的结果，由 PadTouchController 即时采用，不涉及窗口属性；
+        // 若这里也重建窗口，校准一旦写一次就会整套窗口拆掉重建（摇杆“莫名重启”）。
+        if ("touch_hyp".equals(key)) return;
         h.post(new Runnable() {
             @Override public void run() { applyPrefs(); }
         });
