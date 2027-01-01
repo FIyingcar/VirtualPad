@@ -75,6 +75,9 @@ public final class Injector {
                                 out = null;
                             }
                             try { if (sock != null) sock.close(); } catch (Exception e) { /* ignore */ }
+                        } else if (cmd[0] == 4) {
+                            o.writeByte(4);
+                            o.flush();
                         }
                     } catch (Exception e) {
                         android.util.Log.w("vpad", "send fail: " + e);
@@ -173,6 +176,12 @@ public final class Injector {
     public static boolean isConnected() { return connected; }
     public static boolean isUhidOk() { return uhidOk; }
     public static String lastError() { return lastErr; }
+
+    /** 全量复位：释放所有按键与轴（控件窗口被移除/重建时调用，防止按住状态残留）。 */
+    public static void sendReset() {
+        if (!connected) return;
+        QUEUE.offer(new int[]{4});
+    }
 
     /** id: 0 = 左摇杆(转向)，1 = 右摇杆(表情)。x/y ∈ [-1, 1]。 */
     public static void sendAxis(int id, float x, float y) {

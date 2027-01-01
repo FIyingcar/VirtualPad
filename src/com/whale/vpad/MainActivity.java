@@ -260,7 +260,8 @@ public class MainActivity extends Activity {
                 shizukuUid = Shizuku.getUid();
             }
         } catch (Throwable t) { /* ignore */ }
-        boolean coreOk = Injector.isConnected();
+        boolean coreOk = Injector.isConnected() && Injector.isUhidOk();
+        boolean coreLinked = Injector.isConnected();
         boolean running = OverlayService.inst != null;
 
         setRow(dotOverlay, tvOverlayVal, overlayOk, overlayOk ? "已授权" : "未授权", overlayOk ? Ui.GOOD : Ui.BAD);
@@ -275,7 +276,14 @@ public class MainActivity extends Activity {
             setRow(dotShizuku, tvShizukuVal, true, "已连接 · " + extra, Ui.GOOD);
         }
 
-        setRow(dotCore, tvCoreVal, coreOk, coreOk ? "已连接" : "未启动", coreOk ? Ui.GOOD : (running ? Ui.WARN : Ui.SUB));
+        if (coreOk) {
+            setRow(dotCore, tvCoreVal, true, "已连接", Ui.GOOD);
+        } else if (coreLinked) {
+            // 连接在但虚拟设备未创建成功（uhid 异常），轮询会持续重试拉起
+            setRow(dotCore, tvCoreVal, false, "设备异常·重试中", Ui.WARN);
+        } else {
+            setRow(dotCore, tvCoreVal, false, "未启动", coreLinked ? Ui.WARN : (running ? Ui.SUB : Ui.SUB));
+        }
 
         if (running) {
             tvPill.setText("运行中");

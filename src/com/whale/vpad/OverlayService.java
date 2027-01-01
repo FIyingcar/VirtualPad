@@ -37,7 +37,17 @@ import java.util.Map;
  */
 public class OverlayService extends Service implements SharedPreferences.OnSharedPreferenceChangeListener {
     public static final String ACTION_STOP = "com.whale.vpad.ACTION_STOP";
-    public static final String GAME_PKG = "com.aligames.kuang.kybc.tap";
+    /** 狂野飙车9 各渠道包名：国服（灵犀）与国际服（Gameloft）。 */
+    public static final String[] GAME_PKGS = {
+            "com.aligames.kuang.kybc.tap",                          // 国服
+            "com.gameloft.android.ANMP.GloftA9HM",                  // 国际服 Asphalt 9: Legends
+    };
+
+    public static boolean isGamePkg(String pkg) {
+        if (pkg == null) return false;
+        for (String p : GAME_PKGS) if (p.equals(pkg)) return true;
+        return false;
+    }
 
     /** 按键布局页（SettingsActivity）是否在前台，同进程直接置位。 */
     public static volatile boolean settingsVisible = false;
@@ -144,15 +154,16 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         boolean landscape = sz[0] > sz[1];
         String fg = interactive ? queryForeground() : null;
         boolean own = settingsVisible || getPackageName().equals(fg);
-        boolean game = interactive && GAME_PKG.equals(fg);
+        boolean game = interactive && isGamePkg(fg);
 
-        // 只在狂野飙车9 位于前台时启动虚拟手柄设备；它退到后台就销毁设备
+        // 只在狂野飙车9 位于前台时启动虚拟手柄设备；它退到后台就销毁设备。
+        // 若设备创建失败（uhid 异常），同样持续重试拉起，避免"连接在但手柄不存在"的假活状态。
         if (game) {
             if (!coreWanted) {
                 Injector.start(this);
                 coreWanted = true;
             }
-            if (!Injector.isConnected()) Core.ensureStarted(this);
+            if (!Injector.isConnected() || !Injector.isUhidOk()) Core.ensureStarted(this);
         } else if (coreWanted || Injector.isConnected()) {
             Injector.stop();
             coreWanted = false;
@@ -221,16 +232,17 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     }
 
     private void removeAll() {
-        for (View v : views.values()) {
-            try { wm.removeView(v); } catch (Exception e) { /* ignore */ }
+        for (String id : new java.util.ArrayList<>(views.keySet())) {
+            removeView(id);
         }
-        views.clear();
         lps.clear();
     }
 
     private void removeView(String id) {
         View v = views.remove(id);
         lps.remove(id);
+        // 窗口被移除时它身上的按住/推杆状态一并释放，防止 UP 丢失导致按键残留
+        Injector.sendReset();
         if (v != null) {
             try { wm.removeView(v); } catch (Exception e) { /* ignore */ }
         }
@@ -377,6 +389,14 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
             lp.x += dx;
             lp.y += dy;
             dragMoved = true;
+            // 边界保护：控件至少留 1/4 在屏内，拖不丢
+            int[] s = screenSize();
+            int minX = -lp.width * 3 / 4, maxX = s[0] - lp.width / 4;
+            int minY = -lp.height * 3 / 4, maxY = s[1] - lp.height / 4;
+            if (lp.x < minX) lp.x = minX;
+            if (lp.x > maxX) lp.x = maxX;
+            if (lp.y < minY) lp.y = minY;
+            if (lp.y > maxY) lp.y = maxY;
             try { wm.updateViewLayout(v, lp); } catch (Exception e) { /* ignore */ }
         }
         @Override public void onDragEnd(View v) {

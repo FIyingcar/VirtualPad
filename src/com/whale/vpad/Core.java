@@ -22,9 +22,9 @@ public final class Core {
         ensureStarted(c);
     }
 
-    /** 核心服务未连接时尝试拉起（4 秒内不重复尝试）。 */
+    /** 核心服务未连接（或虚拟设备未创建成功）时尝试拉起（4 秒内不重复尝试）。 */
     public static synchronized void ensureStarted(Context c) {
-        if (Injector.isConnected()) return;
+        if (Injector.isConnected() && Injector.isUhidOk()) return;
         long now = SystemClock.elapsedRealtime();
         if (now - lastTry < 4000) return;
         lastTry = now;

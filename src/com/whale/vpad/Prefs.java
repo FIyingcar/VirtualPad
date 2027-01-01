@@ -95,13 +95,16 @@ public final class Prefs {
         sp(c).edit().putFloat("sc_" + id, v).apply();
     }
 
-    /** 0.15 ~ 1.0 */
+    /** 0.35 ~ 1.0：下限 0.35，避免调到近乎隐形后找不到控件（存量低值读取时自动抬升）。 */
     public static float alpha(Context c, String id) {
-        return sp(c).getFloat("al_" + id, 0.86f);
+        float a = sp(c).getFloat("al_" + id, 0.86f);
+        if (a < 0.35f) a = 0.35f;
+        if (a > 1f) a = 1f;
+        return a;
     }
 
     public static void setAlpha(Context c, String id, float v) {
-        if (v < 0.15f) v = 0.15f;
+        if (v < 0.35f) v = 0.35f;
         if (v > 1f) v = 1f;
         sp(c).edit().putFloat("al_" + id, v).apply();
     }
@@ -208,6 +211,66 @@ public final class Prefs {
         if (i >= 4) return pts[4];
         float f = x - i;
         return pts[i] + (pts[i + 1] - pts[i]) * f;
+    }
+
+    // ---------- 布局导出 / 导入（JSON，走剪贴板分享） ----------
+
+    /** 全部可分享参数打包为 JSON 字符串。 */
+    public static String exportLayout(Context c) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("version", 1);
+            for (String id : CONTROLS) {
+                org.json.JSONObject p = new org.json.JSONObject();
+                p.put("x", posX(c, id));
+                p.put("y", posY(c, id));
+                p.put("sc", scale(c, id));
+                p.put("al", alpha(c, id));
+                o.put(id, p);
+            }
+            org.json.JSONObject t = new org.json.JSONObject();
+            t.put("x", posX(c, ID_TOGGLE));
+            t.put("y", posY(c, ID_TOGGLE));
+            o.put(ID_TOGGLE, t);
+            float[] cv = curve(c);
+            o.put("curve", cv[0] + "," + cv[1] + "," + cv[2] + "," + cv[3] + "," + cv[4]);
+            o.put("dz", deadzone(c));
+            return o.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 从 JSON 恢复布局；返回是否成功（部分字段缺失时跳过该字段）。 */
+    public static boolean importLayout(Context c, String json) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(json);
+            for (String id : CONTROLS) {
+                if (!o.has(id)) continue;
+                org.json.JSONObject p = o.getJSONObject(id);
+                setPos(c, id, (float) p.optDouble("x", defX(id)), (float) p.optDouble("y", defY(id)));
+                setScale(c, id, (float) p.optDouble("sc", 1f));
+                setAlpha(c, id, (float) p.optDouble("al", 0.86f));
+            }
+            if (o.has(ID_TOGGLE)) {
+                org.json.JSONObject t = o.getJSONObject(ID_TOGGLE);
+                setPos(c, ID_TOGGLE, (float) t.optDouble("x", defX(ID_TOGGLE)),
+                        (float) t.optDouble("y", defY(ID_TOGGLE)));
+            }
+            String cv = o.optString("curve", null);
+            if (cv != null) {
+                String[] ps = cv.split(",");
+                if (ps.length == 5) {
+                    float[] p = new float[5];
+                    for (int i = 0; i < 5; i++) p[i] = Float.parseFloat(ps[i].trim());
+                    setCurve(c, p);
+                }
+            }
+            if (o.has("dz")) setDeadzone(c, (float) o.optDouble("dz", 0.06f));
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     // ---------- 选中项 / 运行状态 / 令牌 ----------

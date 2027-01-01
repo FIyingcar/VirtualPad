@@ -73,6 +73,10 @@ public class SettingsActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         OverlayService.settingsVisible = true;
+        // 编辑页必须看到全部控件：进来时自动取消隐藏（兜底防呆，眼睛按钮丢失也能从这里恢复）
+        if (Prefs.hudHidden(this)) {
+            Prefs.setHudHidden(this, false);
+        }
         // 布局页编辑依赖悬浮层；服务没在跑就自动拉起，不要求先「启动手柄」
         if (OverlayService.inst == null) {
             try {
@@ -120,6 +124,10 @@ public class SettingsActivity extends Activity {
         return t;
     }
 
+    private void toast(String s) {
+        android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show();
+    }
+
     private View buildUi() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Ui.BG);
@@ -156,6 +164,63 @@ public class SettingsActivity extends Activity {
         rlp.rightMargin = dp(14);
         rlp.topMargin = dp(12);
         root.addView(reset, rlp);
+
+        // 导出 / 导入（布局 JSON 走剪贴板，方便换机分享）
+        TextView exp = text("导出", 13, Ui.SUB, true);
+        exp.setGravity(Gravity.CENTER);
+        exp.setBackground(Ui.roundStroke(this, 0xCC1A2735, 18, 0x33FFFFFF, 1));
+        exp.setPadding(dp(14), dp(8), dp(14), dp(8));
+        exp.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String json = Prefs.exportLayout(SettingsActivity.this);
+                if (json == null) { toast("导出失败"); return; }
+                try {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("vpad_layout", json));
+                    toast("布局已复制到剪贴板");
+                } catch (Exception e) {
+                    toast("剪贴板不可用");
+                }
+            }
+        });
+        FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.gravity = Gravity.TOP | Gravity.START;
+        elp.leftMargin = dp(112);
+        elp.topMargin = dp(12);
+        root.addView(exp, elp);
+
+        TextView imp = text("导入", 13, Ui.SUB, true);
+        imp.setGravity(Gravity.CENTER);
+        imp.setBackground(Ui.roundStroke(this, 0xCC1A2735, 18, 0x33FFFFFF, 1));
+        imp.setPadding(dp(14), dp(8), dp(14), dp(8));
+        imp.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    android.content.ClipboardManager cm =
+                            (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    android.content.ClipData cd = cm.getPrimaryClip();
+                    if (cd == null || cd.getItemCount() == 0) { toast("剪贴板是空的"); return; }
+                    String json = String.valueOf(cd.getItemAt(0).getText());
+                    if (Prefs.importLayout(SettingsActivity.this, json)) {
+                        sel = Prefs.selected(SettingsActivity.this);
+                        refreshPanel();
+                        toast("布局已导入");
+                    } else {
+                        toast("剪贴板内容不是有效的布局数据");
+                    }
+                } catch (Exception e) {
+                    toast("导入失败：" + e.getMessage());
+                }
+            }
+        });
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.gravity = Gravity.TOP | Gravity.START;
+        ilp.leftMargin = dp(112);
+        ilp.topMargin = dp(52);
+        root.addView(imp, ilp);
 
         // 顶部提示
         TextView hint = text("轻点控件选中并调整，拖动改位置", 12, Ui.SUB, false);
@@ -224,11 +289,11 @@ public class SettingsActivity extends Activity {
         TextView l2 = text("透明", 11, Ui.SUB, false);
         alphaRow.addView(l2, new LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
         alphaBar = new SeekBar(this);
-        alphaBar.setMax(85);
+        alphaBar.setMax(65);
         tintSeek(alphaBar);
         alphaBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int prog, boolean fromUser) {
-                float a = 0.15f + prog / 85f * 0.85f;
+                float a = 0.35f + prog / 65f * 0.65f;
                 alphaVal.setText(Math.round(a * 100) + "%");
                 if (fromUser && !binding) Prefs.setAlpha(SettingsActivity.this, sel, a);
             }
@@ -275,7 +340,7 @@ public class SettingsActivity extends Activity {
         }
         sizeBar.setProgress(Math.round((Prefs.scale(this, sel) - 0.5f) / 1.5f * 150f));
         sizeVal.setText(Math.round(Prefs.scale(this, sel) * 100) + "%");
-        alphaBar.setProgress(Math.max(0, Math.min(85, Math.round((Prefs.alpha(this, sel) - 0.15f) / 0.85f * 85f))));
+        alphaBar.setProgress(Math.max(0, Math.min(65, Math.round((Prefs.alpha(this, sel) - 0.35f) / 0.65f * 65f))));
         alphaVal.setText(Math.round(Prefs.alpha(this, sel) * 100) + "%");
         curveRow.setVisibility(Prefs.ID_STEER.equals(sel) ? View.VISIBLE : View.GONE);
         binding = false;
@@ -352,8 +417,9 @@ public class SettingsActivity extends Activity {
         // 预设
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        final String[] names = {"线性", "柔和", "激进", "S 形"};
+        final String[] names = {"A9推荐", "线性", "柔和", "激进", "S形"};
         final float[][] presets = {
+                {0f, 0.16f, 0.42f, 0.72f, 1f},   // A9 推荐：小角度更线性，大角度略柔和，好微调
                 {0f, 0.25f, 0.5f, 0.75f, 1f},
                 {0f, 0.0625f, 0.25f, 0.5625f, 1f},
                 {0f, 0.5f, 0.7071f, 0.866f, 1f},

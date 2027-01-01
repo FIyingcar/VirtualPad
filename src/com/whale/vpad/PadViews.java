@@ -8,6 +8,7 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -94,6 +95,13 @@ public final class PadViews {
             pt.setPathEffect(new DashPathEffect(new float[]{7f * d, 5f * d}, 0f));
             cv.drawRoundRect(rf, rad, rad, pt);
             pt.setPathEffect(null);
+        }
+
+        /** 按键按下时的轻微触感反馈（走系统触感设置，无需 VIBRATE 权限）。 */
+        protected void tapBuzz() {
+            try {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            } catch (Throwable t) { /* ignore */ }
         }
 
         /** 统一的无彩色按键画法：暗底 + 细白圈 + 白字，按下反白。 */
@@ -264,6 +272,7 @@ public final class PadViews {
             if (action == MotionEvent.ACTION_DOWN) {
                 pressed = true;
                 invalidate();
+                tapBuzz();
                 if (listener != null) listener.onButton(true);
                 return true;
             }
@@ -411,6 +420,7 @@ public final class PadViews {
                 case MotionEvent.ACTION_DOWN:
                     activeId = e.getPointerId(0);
                     active = true;
+                    tapBuzz();
                     handle(e.getX(0), e.getY(0));
                     return true;
                 case MotionEvent.ACTION_MOVE: {
@@ -508,11 +518,12 @@ public final class PadViews {
 
             pt.setShader(null);
             pt.setStyle(Paint.Style.FILL);
-            pt.setColor(0xAA101822);
+            // 闭眼状态用更实的底色，保证在任何游戏画面上都醒目可点
+            pt.setColor(hudHidden ? 0xEE1A2430 : 0xAA101822);
             cv.drawCircle(cx, cy, r * 0.92f, pt);
             pt.setStyle(Paint.Style.STROKE);
-            pt.setStrokeWidth(Math.max(1f, 1.3f * d));
-            pt.setColor(0x66FFFFFF);
+            pt.setStrokeWidth(Math.max(1f, (hudHidden ? 1.8f : 1.3f) * d));
+            pt.setColor(hudHidden ? 0xFFF4F8FB : 0x66FFFFFF);
             cv.drawCircle(cx, cy, r * 0.92f - pt.getStrokeWidth() / 2f, pt);
 
             // 眼形
@@ -529,8 +540,9 @@ public final class PadViews {
                 pt.setStyle(Paint.Style.FILL);
                 cv.drawCircle(cx, cy, r * 0.16f, pt);
             } else {
+                // 闭眼：更粗的斜线 + 外圈加亮，一眼能看出"控件已隐藏、点这里恢复"
                 pt.setStyle(Paint.Style.STROKE);
-                pt.setStrokeWidth(Math.max(1.8f, 2.2f * d));
+                pt.setStrokeWidth(Math.max(2.4f, 2.8f * d));
                 cv.drawLine(cx - r * 0.48f, cy - r * 0.48f, cx + r * 0.48f, cy + r * 0.48f, pt);
             }
             pt.setStrokeCap(Paint.Cap.BUTT);
@@ -546,8 +558,9 @@ public final class PadViews {
                     || a == MotionEvent.ACTION_CANCEL) {
                 return true;
             }
-            if (a == MotionEvent.ACTION_UP && onToggle != null) {
-                onToggle.run();
+            if (a == MotionEvent.ACTION_UP) {
+                tapBuzz();
+                if (onToggle != null) onToggle.run();
             }
             return true;
         }

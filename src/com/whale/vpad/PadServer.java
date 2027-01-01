@@ -293,6 +293,10 @@ public class PadServer {
                     resetInput();
                     send();
                     System.exit(0);
+                } else if (cmd == 4) {
+                    // 全量复位（不退出）：控件窗口被移除/重建时 App 会发，防止按住状态残留
+                    resetInput();
+                    send();
                 } else {
                     // 未知指令，忽略
                 }
