@@ -433,8 +433,7 @@ public class PadOverlayView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
-        // 关键：来自虚拟触摸屏的回环事件直接放行——全屏窗口在最上层，
-        // PadServer 还原的游戏触摸会先到这里，不拦截否则转发会无限循环
+        // 关键：来自虚拟触摸屏的回环事件直接放行（历史兼容，已改用别的方式转发）
         android.view.InputDevice dev = android.view.InputDevice.getDevice(e.getDeviceId());
         if (dev != null && "Virtual Touchscreen".equals(dev.getName())) {
             return false;

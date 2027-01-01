@@ -22,7 +22,8 @@ PadServer（app_process 独立进程，root/shell 身份）
 - PadServer 通过 Shizuku（或其兼容实现，如 Stellar）以 shell/root 身份拉起，纯 Java 实现，无 NDK。
 - HID 报告描述符为完整 Xbox 360 手柄：15 个按钮 + 左摇杆 (ABS_X/Y) + 右摇杆 (RX/RY)。
 - 虚拟手柄在游戏前台时创建；离开后给 25 秒宽限期再销毁，避免切通知/弹窗/瞬时焦点变化导致手柄反复拆建。
-- 核心重复拉起安全：新实例先探测端口上的旧实例，健康则安静退出，不再误杀重建。
+- 核心重复拉起安全：新实例先探测端口上的旧实例，健康则安静退出，不再误杀重建；看门狗对写失败的设备原地重建。
+- 悬浮控件为「每个控件一个独立小窗」：控件之外的屏幕区域没有任何窗口遮挡，**游戏自己的按钮触摸原生直达**（不再依赖全屏悬浮窗 + 触摸转发/注入；虚拟触摸屏设备已废弃——实测 Android 15 不把未关联显示器的 EXTERNAL 触摸设备路由给应用）。
 
 ## 功能
 
@@ -65,6 +66,8 @@ src/com/whale/vpad/
   MainActivity.java      主界面：状态卡、自动启动、权限引导
   OverlayService.java    悬浮层服务：显隐条件、控件窗口管理、编辑模式
   PadViews.java          自绘控件：摇杆/气瓶/刹车板/笑脸/眼睛按钮
+  PadOverlayView.java    布局页编辑层（控件视图挂进设置页窗口内）
+  PadKeyView.java        游戏内单个控件的独立小窗视图（每控件一个小窗）
   SettingsActivity.java  横屏布局编辑页（拖拽定位、滑条调参、转向曲线）
   CurveView.java         转向曲线编辑器
   Prefs.java             参数存取（SharedPreferences）

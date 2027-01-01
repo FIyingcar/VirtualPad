@@ -57,7 +57,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private WindowManager wm;
     private PowerManager power;
     private UsageStatsManager usm;
-    private PadOverlayView ov;
+    private final java.util.ArrayList<View> keys = new java.util.ArrayList<>();
     private final Handler h = new Handler(Looper.getMainLooper());
     private boolean built = false;
     private boolean destroyed = false;
@@ -201,17 +201,37 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         long now = System.currentTimeMillis();
         try {
             UsageEvents ev = usm.queryEvents(now - 60000, now);
-            if (ev == null) return fgCache;
-            UsageEvents.Event e = new UsageEvents.Event();
-            String last = null;
-            while (ev.hasNextEvent()) {
-                ev.getNextEvent(e);
-                int t = e.getEventType();
-                if (t == UsageEvents.Event.ACTIVITY_RESUMED || t == UsageEvents.Event.MOVE_TO_FOREGROUND) {
-                    last = e.getPackageName();
+            if (ev != null) {
+                UsageEvents.Event e = new UsageEvents.Event();
+                String last = null;
+                while (ev.hasNextEvent()) {
+                    ev.getNextEvent(e);
+                    int t = e.getEventType();
+                    if (t == UsageEvents.Event.ACTIVITY_RESUMED || t == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                        last = e.getPackageName();
+                    }
+                }
+                if (last != null) { fgCache = last; return fgCache; }
+            }
+            if (fgCache == null) {
+                // 进程刚被拉起（例如被系统清掉后由看门狗拉回）：60 秒内没有 RESUMED 事件，
+                // 但游戏可能早就在前台了——逐步放宽窗口找最近的 RESUMED 兜底，否则永远判不出游戏前台
+                long[] spans = {600000, 3600000, 86400000};
+                for (long span : spans) {
+                    UsageEvents ev2 = usm.queryEvents(now - span, now);
+                    if (ev2 == null) continue;
+                    UsageEvents.Event e2 = new UsageEvents.Event();
+                    String last2 = null;
+                    while (ev2.hasNextEvent()) {
+                        ev2.getNextEvent(e2);
+                        int t = e2.getEventType();
+                        if (t == UsageEvents.Event.ACTIVITY_RESUMED || t == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                            last2 = e2.getPackageName();
+                        }
+                    }
+                    if (last2 != null) { fgCache = last2; return fgCache; }
                 }
             }
-            if (last != null) fgCache = last;
             return fgCache;
         } catch (Throwable t) {
             return fgCache;
@@ -227,60 +247,94 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         return m.widthPixels > m.heightPixels;
     }
 
-    // ------------------------------------------------------------ 单窗口构建
+    // ------------------------------------------------------------ 每个控件一个独立小窗
+
+    private int[] screenSize() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Rect r = wm.getMaximumWindowMetrics().getBounds();
+            return new int[]{r.width(), r.height()};
+        }
+        int[] wh = new int[2];
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(m);
+        wh[0] = m.widthPixels;
+        wh[1] = m.heightPixels;
+        return wh;
+    }
 
     private void buildAll() {
         removeAll();
         if (!Settings.canDrawOverlays(this)) return;
-        ov = new PadOverlayView(this);
-        attachCallbacks();
-        ov.updateAll(this, false, Prefs.hudHidden(this));
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        try {
-            wm.addView(ov, lp);
-            built = true;
-        } catch (Exception e) {
-            ov = null;
-            built = false;
+        boolean hidden = Prefs.hudHidden(this);
+        int[] sz = screenSize();
+        for (String id : Prefs.CONTROLS) {
+            if (hidden || !Prefs.enabled(this, id)) continue;
+            addKey(id, sz, hidden);
         }
+        addKey(Prefs.ID_TOGGLE, sz, hidden);   // 眼睛始终显示
+        built = true;
     }
 
-    private void attachCallbacks() {
-        if (ov == null) return;
-        ov.button = new PadViews.ButtonListener() {
+    /** 给单个控件建一个恰好包住它的小悬浮窗：窗外区域没有任何遮挡，触摸直达游戏原生按钮。 */
+    private void addKey(String id, int[] sz, boolean hidden) {
+        int kind, bit = 0;
+        if (Prefs.ID_STEER.equals(id)) kind = PadKeyView.KIND_STEER;
+        else if (Prefs.ID_NITRO.equals(id)) kind = PadKeyView.KIND_NITRO;
+        else if (Prefs.ID_DRIFT.equals(id)) { kind = PadKeyView.KIND_DRIFT; bit = 3; }
+        else if (Prefs.ID_EMO.equals(id)) kind = PadKeyView.KIND_EMO;
+        else kind = PadKeyView.KIND_TOGGLE;
+
+        final PadKeyView v = new PadKeyView(this);
+        v.kind = kind;
+        v.bit = bit;
+        v.hudHidden = hidden;
+        v.setCurve(Prefs.curve(this), Prefs.deadzone(this));
+        v.setAlpha(Prefs.alpha(this, id));
+        v.button = new PadViews.ButtonListener() {
             @Override public void onButton(int bit, boolean down) { Injector.sendButton(bit, down); }
         };
-        ov.steer = new PadViews.StickListener() {
+        v.steer = new PadViews.StickListener() {
             @Override public void onStick(float x, float y) { Injector.sendAxis(0, x, y); }
         };
-        ov.emo = new PadViews.AxisListener() {
+        v.emo = new PadViews.AxisListener() {
             @Override public void onAxis(float x, float y) { Injector.sendAxis(1, x, y); }
         };
-        ov.onToggle = new Runnable() {
+        v.onToggle = new Runnable() {
             @Override public void run() {
                 Prefs.setHudHidden(OverlayService.this, !Prefs.hudHidden(OverlayService.this));
             }
         };
-        ov.onTap = new PadOverlayView.TapListener() {
-            @Override public void onTap(String id) { Prefs.setSelected(OverlayService.this, id); }
-        };
-        ov.onPos = new PadOverlayView.PosListener() {
-            @Override public void onPos(String id, float fx, float fy) { Prefs.setPos(OverlayService.this, id, fx, fy); }
-        };
+
+        int size = Prefs.sizePx(this, id);
+        int pad = Math.round(8f * getResources().getDisplayMetrics().density);
+        int win = size + pad * 2;
+        int cx = Math.round(Prefs.posX(this, id) * sz[0]);
+        int cy = Math.round(Prefs.posY(this, id) * sz[1]);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                win, win,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = cx - win / 2;
+        lp.y = cy - win / 2;
+        try {
+            wm.addView(v, lp);
+            keys.add(v);
+        } catch (Exception e) { /* ignore */ }
     }
 
     private void removeAll() {
-        if (ov != null) {
-            Injector.sendReset();   // 窗口移除时复位所有按键/摇杆/触摸状态
-            try { wm.removeView(ov); } catch (Exception e) { /* ignore */ }
-            ov = null;
+        if (!keys.isEmpty()) {
+            Injector.sendReset();   // 窗口移除时复位所有按键/摇杆状态
+            for (View v : keys) {
+                try { wm.removeView(v); } catch (Exception e) { /* ignore */ }
+            }
+            keys.clear();
         }
         built = false;
     }
@@ -288,8 +342,10 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     // ------------------------------------------------------------ 参数变更 / 旋转
 
     private void applyPrefs() {
-        if (!built || ov == null) return;
-        ov.updateAll(this, false, Prefs.hudHidden(this));
+        if (!built) return;
+        // 位置/大小/透明度/显隐变了就重建小窗（只在改配置时发生，不随触摸重建，不会闪）
+        removeAll();
+        buildAll();
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences sp, String key) {
@@ -302,7 +358,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // 单窗口 MATCH_PARENT：旋转后 WindowManager 自动调整尺寸，比例坐标在 onDraw 中自适应，无需重建
+        // 旋转会让小窗位置失效；tick 的显示条件（横屏+游戏前台）变化时会自动重建全部小窗
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {

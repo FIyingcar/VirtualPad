@@ -67,8 +67,11 @@ public class PadServer {
                 0x09, 0x32, 0x81, 0x02,
                 0x75, 0x01, (byte) 0x95, 0x06, 0x81, 0x03,
                 0x09, 0x51, 0x75, 0x10, (byte) 0x95, 0x01, 0x15, 0x00, 0x26, (byte) 0xFF, 0x7F, 0x81, 0x02,
+                // X/Y 在 Generic Desktop 页（0x01 的 0x30/0x31）；Digitizer 页的 0x30/0x31 是笔压，之前写错页导致只出 pressure 没有坐标
+                0x05, 0x01,
                 0x09, 0x30, 0x26, (byte) 0xFF, 0x7F, 0x81, 0x02,
                 0x09, 0x31, 0x26, (byte) 0xFF, 0x7F, 0x81, 0x02,
+                0x05, 0x0D,   // 切回 Digitizer 页，下一个 Finger 块继续用
                 (byte) 0xC0};
         int[] tail = {0x05, 0x0D, 0x09, 0x55, 0x15, 0x00, 0x26, 0x05, 0x00,
                 0x75, 0x08, (byte) 0x95, 0x01, (byte) 0xB1, 0x02, (byte) 0xC0};
@@ -125,10 +128,16 @@ public class PadServer {
         log("pad server ready, uhid=" + uhidOk);
         while (true) {
             try {
-                Socket c = ss.accept();
-                handle(c, token);
+                final Socket c = ss.accept();
+                final String tk = token;
+                // 每条连接一个线程：避免正在服务的连接（Injector 长连接）把健康探测堵在 backlog 里
+                Thread t = new Thread(new Runnable() {
+                    @Override public void run() { handle(c, tk); }
+                }, "vpad-client");
+                t.setDaemon(true);
+                t.start();
             } catch (Exception e) {
-                log("accept/handle error: " + e);
+                log("accept error: " + e);
                 try { Thread.sleep(200); } catch (Exception ignored) { /* ignore */ }
             }
         }
@@ -165,16 +174,12 @@ public class PadServer {
             @Override public void run() {
                 while (true) {
                     try { Thread.sleep(3000); } catch (Exception e) { return; }
-                    // 设备自愈：某块虚拟设备写失败/创建失败时原地重建，不用重启整个进程（游戏不闪断）
+                    // 设备自愈：手柄写失败/创建失败时原地重建，不用重启整个进程（游戏不闪断）
                     if (!uhidOk) {
+                        closeQuietly(ufd);
                         ufd = createDevice("Xbox 360 Controller", DESC, 0x045e, 0x028e);
                         uhidOk = ufd != null;
                         log("watchdog: gamepad recreate -> " + uhidOk);
-                    }
-                    if (!touchOk) {
-                        tfd = createDevice("Virtual Touchscreen", TOUCH_DESC, 0x1234, 0x5678);
-                        touchOk = tfd != null;
-                        log("watchdog: touchscreen recreate -> " + touchOk);
                     }
                     boolean alive = appAlive();
                     if (!alive && !clientSeen
@@ -250,10 +255,8 @@ public class PadServer {
         ufd = createDevice("Xbox 360 Controller", DESC, 0x045e, 0x028e);
         uhidOk = ufd != null;
         if (!uhidOk) log("gamepad create failed");
-        tfd = createDevice("Virtual Touchscreen", TOUCH_DESC, 0x1234, 0x5678);
-        touchOk = tfd != null;
-        if (!touchOk) log("touchscreen create failed");
-        try { Thread.sleep(300); } catch (Exception ignored) { }
+        // 虚拟触摸屏已废弃：实测 Android 15 不把「未关联显示器」的 EXTERNAL 触摸设备路由到应用，
+        // 悬浮控件改为每控件一个小窗，控件之外游戏原生触摸直达，不再需要转发
     }
 
     private static FileDescriptor createDevice(String name, int[] desc, int vid, int pid) {
@@ -315,6 +318,7 @@ public class PadServer {
                 Os.write(fd, b.array(), 0, b.position());
             } catch (Exception e) {
                 uhidOk = false;
+                log("gamepad report fail: " + e);
             }
         }
     }
@@ -345,12 +349,16 @@ public class PadServer {
                     b.putShort((short) TOUCH[i][0]);
                     b.putShort((short) TOUCH[i][1]);
                 }
-                ByteBuffer w = ByteBuffer.allocate(2 + b.position()).order(ByteOrder.LITTLE_ENDIAN);
+                // uhid 事件 = [type u32][size u16][data ...]，之前漏了 4 字节 type 头，
+                // 内核把长度字段当成事件类型 → 恒返回 ENOTSUP，触摸转发从未生效
+                ByteBuffer w = ByteBuffer.allocate(4 + 2 + b.position()).order(ByteOrder.LITTLE_ENDIAN);
+                w.putInt(UHID_INPUT2);
                 w.putShort((short) b.position());
                 w.put(b.array(), 0, b.position());
                 Os.write(fd, w.array(), 0, w.position());
             } catch (Exception e) {
                 touchOk = false;
+                log("touch report fail: " + e);
             }
         }
     }
@@ -429,6 +437,11 @@ public class PadServer {
             }
             try { c.close(); } catch (Exception e) { /* ignore */ }
         }
+    }
+
+    private static void closeQuietly(FileDescriptor fd) {
+        if (fd == null) return;
+        try { Os.close(fd); } catch (Throwable ignored) { /* ignore */ }
     }
 
     private static void log(String s) {
