@@ -78,6 +78,7 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     private boolean built = false;
     private boolean destroyed = false;
+    private long a11yKickAt = 0;
     /** 建窗时屏幕的旋转方向；横屏 90↔270 翻转后坐标轴方向会反过来，必须跟着重建引擎。 */
     private int builtRot = -1;
 
@@ -212,9 +213,15 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
             }
         }
 
-        // 控件只在「游戏前台 + 横屏 + 手柄就绪 + 不在编辑」时出现。
+        // 控件只在「游戏前台 + 横屏 + 手柄就绪 + 无障碍悬浮窗可用 + 不在编辑」时出现。
         // 手柄没就绪时不显示：显示了也按不出东西，还挡住游戏自己的触控。
-        boolean show = gameFg && landscape && coreUp && !editorVisible && !dialogOpen;
+        // 无障碍没绑定时不显示也不回落普通悬浮窗（会白雾），同时低频尝试把它拉起来。
+        boolean a11yUp = VpadA11yService.inst != null;
+        if (gameFg && !a11yUp) {
+            long now = SystemClock.uptimeMillis();
+            if (now - a11yKickAt > 8000) { a11yKickAt = now; kickA11y(); }
+        }
+        boolean show = gameFg && landscape && coreUp && a11yUp && !editorVisible && !dialogOpen;
 
         if (show != showTarget) {
             showTarget = show;
@@ -253,6 +260,41 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         if (rot == Surface.ROTATION_90) return 1;
         if (rot == Surface.ROTATION_270) return 2;
         return Prefs.touchHyp(this);
+    }
+
+    /**
+     * 无障碍服务没绑上时的补救：没在启用列表就补启用；在列表里但没绑定（被系统解绑/竞态）
+     * 就把列表重写一遍（先删后加）触发系统重新绑定。游戏前台且缺无障碍时每 8 秒最多一次。
+     */
+    private void kickA11y() {
+        try {
+            String cur = Settings.Secure.getString(getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            String me = getPackageName() + "/" + VpadA11yService.class.getName();
+            boolean listed = false;
+            StringBuilder without = new StringBuilder();
+            if (cur != null) {
+                for (String s : cur.split(":")) {
+                    String t = s.trim();
+                    if (t.isEmpty()) continue;
+                    if (t.equalsIgnoreCase(me)) { listed = true; continue; }
+                    if (without.length() > 0) without.append(':');
+                    without.append(t);
+                }
+            }
+            if (!listed) {
+                Core.ensureA11yEnabled(this);
+                return;
+            }
+            String w = without.toString();
+            String with = w.isEmpty() ? me : w + ":" + me;
+            Core.execRoot("settings put secure enabled_accessibility_services " + q(w)
+                    + "; sleep 1; settings put secure enabled_accessibility_services " + q(with));
+        } catch (Throwable ignored) { }
+    }
+
+    private static String q(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
     }
 
     private boolean isLandscape() {
@@ -325,22 +367,19 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
     private void buildOverlay() {
         removeViews();
 
-        WindowManager useWm = wm;
-        int winType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-        // 无障碍悬浮窗（TYPE_ACCESSIBILITY_OVERLAY）不被系统当第三方悬浮小窗；
-        // 无障碍服务没开时回落到普通悬浮窗。
-        if (VpadA11yService.inst != null) {
-            try {
-                WindowManager awm = (WindowManager) VpadA11yService.inst.getSystemService(WINDOW_SERVICE);
-                if (awm != null) {
-                    useWm = awm;
-                    winType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
-                }
-            } catch (Throwable ignored) { /* 回落 */ }
+        // 控件只允许用无障碍悬浮窗：普通悬浮窗（TYPE_APPLICATION_OVERLAY）在 ColorOS 上会被
+        // 当成第三方小窗，触发画质特性切换，游戏画面整体泛白。无障碍服务没绑定就干脆不建窗
+        // （tick 里会尝试把它拉起来），绝不回落到普通悬浮窗。
+        VpadA11yService a11y = VpadA11yService.inst;
+        if (a11y == null) return;
+        WindowManager useWm;
+        try {
+            useWm = (WindowManager) a11y.getSystemService(WINDOW_SERVICE);
+        } catch (Throwable t) {
+            useWm = null;
         }
-        // 普通悬浮窗才需要「悬浮窗权限」；无障碍悬浮窗不需要
-        if (winType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                && !Settings.canDrawOverlays(this)) return;
+        if (useWm == null) return;
+        int winType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
         keyWm = useWm;
 
         int[] sz = screenSize();

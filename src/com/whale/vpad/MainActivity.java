@@ -265,15 +265,19 @@ public class MainActivity extends Activity {
         i1.setLineSpacing(dp(3), 1f);
         intro.addView(i1);
 
-        TextView i2 = text("推荐开启无障碍悬浮层，控件以无障碍悬浮窗显示更稳定。", 12, 0xFF6F8496, false);
+        TextView i2 = text("控件只用无障碍悬浮窗显示；无障碍服务未开启时不会显示控件（普通悬浮窗会让游戏画面泛白）。", 12, 0xFF6F8496, false);
         i2.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams i2lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         i2lp.topMargin = dp(5);
         intro.addView(i2, i2lp);
 
-        // ---- 版本脚注
-        TextView foot = text("v3.0", 10, 0xFF3E5265, false);
+        // ---- 版本脚注（从安装包读，避免写死过期）
+        String ver = "v3.4";
+        try {
+            ver = "v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) { }
+        TextView foot = text(ver, 10, 0xFF3E5265, false);
         foot.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -357,7 +361,10 @@ public class MainActivity extends Activity {
         }
 
         boolean a11y = hasA11yEnabled();
-        setRow(rA11y, a11y, a11y ? "已开启" : "未开启", a11y ? Ui.GOOD : Ui.WARN);
+        boolean a11yUp = VpadA11yService.inst != null;
+        if (a11yUp) setRow(rA11y, true, "已开启", Ui.GOOD);
+        else if (a11y) setRow(rA11y, false, "已开启 · 未连接", Ui.WARN);
+        else setRow(rA11y, false, "未开启", Ui.WARN);
 
         if (coreOk) {
             setRow(rCore, true, "已连接", Ui.GOOD);
