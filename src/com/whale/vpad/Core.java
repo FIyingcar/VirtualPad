@@ -24,7 +24,7 @@ public final class Core {
 
     /** 核心服务未连接（或虚拟设备未创建成功）时尝试拉起（6 秒内不重复尝试）。 */
     public static synchronized void ensureStarted(Context c) {
-        if (Injector.isConnected() && Injector.isUhidOk()) return;
+        if (PadLink.isConnected() && PadLink.isUhidOk()) return;
         long now = SystemClock.elapsedRealtime();
         if (now - lastTry < 6000) return;
         lastTry = now;
@@ -46,8 +46,8 @@ public final class Core {
             String apk = c.getApplicationInfo().sourceDir;
             int uid = android.os.Process.myUid();
             String cmdStr = "CLASSPATH=" + apk + " /system/bin/app_process /system/bin "
-                    + "com.whale.vpad.PadServer " + uid + " " + Prefs.token(c) + " "
-                    + Injector.PORT + " >/data/local/tmp/vpad.log 2>&1";
+                    + "com.whale.vpad.PadServer " + uid + " " + PadLink.authToken(c) + " "
+                    + PadLink.PORT + " >/data/local/tmp/vpad.log 2>&1";
             proc = Runtime.getRuntime().exec(new String[]{"su", "-c", cmdStr});
             Log.i(TAG, "core launched via direct su");
         } catch (Throwable t) {
@@ -58,7 +58,7 @@ public final class Core {
     private static void launch(Context c) throws Exception {        String apk = c.getApplicationInfo().sourceDir;
         int uid = android.os.Process.myUid();
         String bin = "/system/bin/app_process /system/bin com.whale.vpad.PadServer "
-                + uid + " " + Prefs.token(c) + " " + Injector.PORT;
+                + uid + " " + PadLink.authToken(c) + " " + PadLink.PORT;
         int sUid = -1;
         try { sUid = Shizuku.getUid(); } catch (Throwable t) { /* ignore */ }
         String[] cmd;

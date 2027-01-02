@@ -6,11 +6,8 @@ import android.view.accessibility.AccessibilityEvent;
 
 /**
  * 仅用于提供「无障碍悬浮窗」（TYPE_ACCESSIBILITY_OVERLAY）的显示层。
- *
- * 为什么不直接用 TYPE_APPLICATION_OVERLAY：ColorOS 的 Osense 小窗场景（FloatWindowComplexScene）
- * 会把第三方应用的 APPLICATION_OVERLAY 窗口记为「悬浮小窗」，系统据此切换显示面板特性
- * （OplusDisplayFeatureUIR 等），游戏画面会整体发白。无障碍悬浮窗不参与该场景判定，
- * 表现和 Scene 的性能监视器一致。
+ * 无障碍悬浮窗不被 ColorOS 记作第三方悬浮小窗，行为更接近系统自己的悬浮层。
+ * 未开启时 OverlayService 会回落到普通悬浮窗（TYPE_APPLICATION_OVERLAY），功能不受影响。
  *
  * 本服务不读取屏幕内容、不监听操作。
  */

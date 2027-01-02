@@ -3,68 +3,54 @@ package com.whale.vpad;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-import java.util.UUID;
+import org.json.JSONObject;
 
-/** 所有可调参数的存取（SharedPreferences）。 */
+/**
+ * 所有配置的唯一读写入口（SharedPreferences）。
+ * 键名与旧版逐字保持一致，升级后用户已调好的位置/尺寸/透明度/曲线照常生效。
+ */
 public final class Prefs {
     private Prefs() {}
 
     public static final String SP = "vpad";
 
-    public static final String ID_STEER = "steer";
-    public static final String ID_DRIFT = "drift";
-    public static final String ID_NITRO = "nitro";
-    public static final String ID_EMO = "emo";
-    public static final String ID_GEAR = "gear";
-    /** 布局/游戏里的显隐切换按钮，位置可拖，但不属于面板可调项。 */
-    public static final String ID_TOGGLE = "toggle";
-
-    /** 可在布局页里调的控制项（齿轮除外）。 */
-    public static final String[] CONTROLS = {ID_STEER, ID_DRIFT, ID_NITRO, ID_EMO};
-
-    /** 布局页里可选中调整的项 = 控件 + 眼睛（眼睛可调大小/透明度，不可转发按键）。 */
-    public static final String[] ADJUSTABLE = {ID_STEER, ID_DRIFT, ID_NITRO, ID_EMO, ID_TOGGLE};
-
     public static SharedPreferences sp(Context c) {
         return c.getSharedPreferences(SP, Context.MODE_PRIVATE);
     }
 
-    // ---------- 默认位置（占横屏屏幕宽/高的比例） ----------
+    // ------------------------------------------------------------ 默认值
 
+    /** 默认中心位置（占屏幕宽/高的比例）。 */
     public static float defX(String id) {
         switch (id) {
-            case ID_STEER: return 0.14f;
-            case ID_DRIFT: return 0.64f;
-            case ID_NITRO: return 0.74f;
-            case ID_EMO: return 0.95f;
-            case ID_GEAR: return 0.965f;
-            case ID_TOGGLE: return 0.06f;
+            case Control.STEER: return 0.14f;
+            case Control.DRIFT: return 0.64f;
+            case Control.NITRO: return 0.74f;
+            case Control.EMO: return 0.95f;
+            case Control.TOGGLE: return 0.06f;
         }
         return 0.5f;
     }
 
     public static float defY(String id) {
         switch (id) {
-            case ID_STEER: return 0.72f;
-            case ID_DRIFT: return 0.84f;
-            case ID_NITRO: return 0.84f;
-            case ID_EMO: return 0.30f;
-            case ID_GEAR: return 0.075f;
-            case ID_TOGGLE: return 0.30f;
+            case Control.STEER: return 0.72f;
+            case Control.DRIFT: return 0.84f;
+            case Control.NITRO: return 0.84f;
+            case Control.EMO: return 0.30f;
+            case Control.TOGGLE: return 0.30f;
         }
         return 0.5f;
     }
 
-    // ---------- 尺寸基准 ----------
-
+    /** 控件基础尺寸（dp，缩放系数为 1 时的直径）。 */
     public static float baseDp(String id) {
         switch (id) {
-            case ID_STEER: return 190f;
-            case ID_DRIFT:
-            case ID_NITRO:
-            case ID_EMO: return 60f;
-            case ID_GEAR: return 40f;
-            case ID_TOGGLE: return 42f;
+            case Control.STEER: return 190f;
+            case Control.DRIFT:
+            case Control.NITRO:
+            case Control.EMO: return 60f;
+            case Control.TOGGLE: return 42f;
         }
         return 60f;
     }
@@ -73,23 +59,14 @@ public final class Prefs {
         return Math.round(v * c.getResources().getDisplayMetrics().density);
     }
 
-    public static int sizePx(Context c, String id) {
-        return Math.max(1, Math.round(dp(c, baseDp(id) * scale(c, id))));
-    }
+    // ------------------------------------------------------------ 单个控件参数
 
-    // ---------- 单个控件参数 ----------
-
-    public static boolean enabled(Context c, String id) {
-        return sp(c).getBoolean("en_" + id, true);
-    }
-
-    public static void setEnabled(Context c, String id, boolean v) {
-        sp(c).edit().putBoolean("en_" + id, v).apply();
-    }
-
-    /** 0.5 ~ 2.0 */
+    /** 尺寸系数 0.5 ~ 2.0。 */
     public static float scale(Context c, String id) {
-        return sp(c).getFloat("sc_" + id, 1f);
+        float v = sp(c).getFloat("sc_" + id, 1f);
+        if (v < 0.5f) v = 0.5f;
+        if (v > 2f) v = 2f;
+        return v;
     }
 
     public static void setScale(Context c, String id, float v) {
@@ -98,12 +75,12 @@ public final class Prefs {
         sp(c).edit().putFloat("sc_" + id, v).apply();
     }
 
-    /** 0.35 ~ 1.0：下限 0.35，避免调到近乎隐形后找不到控件（存量低值读取时自动抬升）。 */
+    /** 不透明度 0.35 ~ 1.0（低于 0.35 几乎找不到控件）。 */
     public static float alpha(Context c, String id) {
-        float a = sp(c).getFloat("al_" + id, 0.86f);
-        if (a < 0.35f) a = 0.35f;
-        if (a > 1f) a = 1f;
-        return a;
+        float v = sp(c).getFloat("al_" + id, 0.86f);
+        if (v < 0.35f) v = 0.35f;
+        if (v > 1f) v = 1f;
+        return v;
     }
 
     public static void setAlpha(Context c, String id, float v) {
@@ -128,73 +105,43 @@ public final class Prefs {
         sp(c).edit().putFloat("px_" + id, fx).putFloat("py_" + id, fy).apply();
     }
 
-    public static void resetPos(Context c, String id) {
-        sp(c).edit().remove("px_" + id).remove("py_" + id).apply();
+    /** 控件直径（px）。 */
+    public static int sizePx(Context c, String id) {
+        return Math.max(1, Math.round(baseDp(id) * scale(c, id) * c.getResources().getDisplayMetrics().density));
     }
 
-    public static void resetAllPos(Context c) {
-        SharedPreferences.Editor e = sp(c).edit();
-        for (String id : CONTROLS) e.remove("px_" + id).remove("py_" + id);
-        e.remove("px_" + ID_GEAR).remove("py_" + ID_GEAR);
-        e.apply();
-    }
+    // ------------------------------------------------------------ 转向曲线 / 死区
 
-    /** 恢复全部默认：位置、大小、透明度、曲线、死区、显隐状态。 */
-    public static void resetAll(Context c) {
-        SharedPreferences.Editor e = sp(c).edit();
-        for (String id : ADJUSTABLE) {
-            e.remove("px_" + id).remove("py_" + id);
-            e.remove("sc_" + id).remove("al_" + id);
-        }
-        e.remove("px_" + ID_GEAR).remove("py_" + ID_GEAR);
-        e.remove("curve").remove("dz").remove("hud_hidden");
-        e.apply();
-    }
-
-    // ---------- 其他按键的显隐 ----------
-
-    public static boolean hudHidden(Context c) {
-        return sp(c).getBoolean("hud_hidden", false);
-    }
-
-    public static void setHudHidden(Context c, boolean v) {
-        sp(c).edit().putBoolean("hud_hidden", v).apply();
-    }
-
-    // ---------- 转向曲线 ----------
-
-    /** 5 个控制点（x = 0, 1/4, 2/4, 3/4, 1 处的输出 y），首尾固定为 0 / 1。 */
     public static float[] curve(Context c) {
-        float[] r = {0f, 0.25f, 0.5f, 0.75f, 1f};
         String s = sp(c).getString("curve", "");
         if (s != null && !s.isEmpty()) {
             String[] p = s.split(",");
             if (p.length == 5) {
-                for (int i = 1; i < 4; i++) {
-                    try { r[i] = Float.parseFloat(p[i].trim()); } catch (Exception e) { /* ignore */ }
-                }
+                try {
+                    float[] r = new float[5];
+                    for (int i = 0; i < 5; i++) r[i] = Float.parseFloat(p[i].trim());
+                    return Curve.normalize(r);
+                } catch (Exception ignored) { /* 落到默认 */ }
             }
         }
-        r[0] = 0f;
-        r[4] = 1f;
-        for (int i = 0; i < 5; i++) {
-            if (r[i] < 0f) r[i] = 0f;
-            if (r[i] > 1f) r[i] = 1f;
-        }
-        for (int i = 1; i < 5; i++) if (r[i] < r[i - 1]) r[i] = r[i - 1];
-        for (int i = 3; i >= 0; i--) if (r[i] > r[i + 1]) r[i] = r[i + 1];
-        return r;
+        return Curve.normalize(null);
     }
 
     public static void setCurve(Context c, float[] p) {
-        sp(c).edit().putString("curve", p[0] + "," + p[1] + "," + p[2] + "," + p[3] + "," + p[4]).apply();
+        float[] r = Curve.normalize(p);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(r[i]);
+        }
+        sp(c).edit().putString("curve", sb.toString()).apply();
     }
 
     public static float deadzone(Context c) {
-        float dz = sp(c).getFloat("dz", 0.06f);
-        if (dz < 0f) dz = 0f;
-        if (dz > 0.4f) dz = 0.4f;
-        return dz;
+        float v = sp(c).getFloat("dz", 0.06f);
+        if (v < 0f) v = 0f;
+        if (v > 0.4f) v = 0.4f;
+        return v;
     }
 
     public static void setDeadzone(Context c, float v) {
@@ -203,39 +150,90 @@ public final class Prefs {
         sp(c).edit().putFloat("dz", v).apply();
     }
 
-    /** r 为摇杆推出比例 0..1，返回经过死区与曲线后的输出 0..1。 */
-    public static float evalCurve(float[] pts, float dz, float r) {
-        if (r <= dz) return 0f;
-        float t = (r - dz) / (1f - dz);
-        if (t > 1f) t = 1f;
-        float x = t * 4f;
-        int i = (int) x;
-        if (i >= 4) return pts[4];
-        float f = x - i;
-        return pts[i] + (pts[i + 1] - pts[i]) * f;
+    // ------------------------------------------------------------ 显隐 / 编辑页
+
+    /** 眼睛切到隐藏状态时，除眼睛外的控件全部不显示。 */
+    public static boolean hudHidden(Context c) {
+        return sp(c).getBoolean("hud_hidden", false);
     }
 
-    // ---------- 布局导出 / 导入（JSON，走剪贴板分享） ----------
+    public static void setHudHidden(Context c, boolean v) {
+        sp(c).edit().putBoolean("hud_hidden", v).apply();
+    }
 
-    /** 全部可分享参数打包为 JSON 字符串。 */
+    /** 布局页悬浮面板位置（屏幕比例下的位移量）。 */
+    public static float barX(Context c) { return sp(c).getFloat("bar_x", 0f); }
+    public static float barY(Context c) { return sp(c).getFloat("bar_y", 0f); }
+
+    public static void setBarPos(Context c, float x, float y) {
+        sp(c).edit().putFloat("bar_x", x).putFloat("bar_y", y).apply();
+    }
+
+    /** 布局页当前选中的控件 id。 */
+    public static String selected(Context c) {
+        String s = sp(c).getString("sel", Control.STEER);
+        for (String id : Control.ALL) if (id.equals(s)) return s;
+        return Control.STEER;
+    }
+
+    public static void setSelected(Context c, String id) {
+        sp(c).edit().putString("sel", id).apply();
+    }
+
+    /** 恢复布局与手感的默认值（位置/尺寸/透明度/曲线/死区/显隐）。 */
+    public static void resetAll(Context c) {
+        SharedPreferences.Editor e = sp(c).edit();
+        for (String id : Control.ALL) {
+            e.remove("px_" + id).remove("py_" + id).remove("sc_" + id).remove("al_" + id);
+        }
+        e.remove("curve").remove("dz").remove("hud_hidden").remove("bar_x").remove("bar_y");
+        e.apply();
+    }
+
+    // ------------------------------------------------------------ 运行状态 / 令牌
+
+    public static boolean shouldRun(Context c) {
+        return sp(c).getBoolean("should_run", false);
+    }
+
+    public static void setShouldRun(Context c, boolean v) {
+        sp(c).edit().putBoolean("should_run", v).apply();
+    }
+
+    public static String token(Context c) {
+        SharedPreferences p = sp(c);
+        String t = p.getString("token", null);
+        if (t == null || t.isEmpty()) {
+            t = java.util.UUID.randomUUID().toString().replace("-", "");
+            p.edit().putString("token", t).commit();
+        }
+        return t;
+    }
+
+    /**
+     * 物理触摸屏原始坐标 → 屏幕坐标的方向编号（0..7，见 PadEngine.map）。
+     * 固定值，不再运行时自动改：本机横屏恒为 0，历史上自动校准两次把 1 投了出来导致整片控件错位。
+     */
+    public static int touchHyp(Context c) {
+        int v = sp(c).getInt("touch_hyp", 0);
+        if (v < 0 || v > 7) v = 0;
+        return v;
+    }
+
+    // ------------------------------------------------------------ 布局导出 / 导入（JSON）
+
     public static String exportLayout(Context c) {
         try {
-            org.json.JSONObject o = new org.json.JSONObject();
+            JSONObject o = new JSONObject();
             o.put("version", 1);
-            for (String id : CONTROLS) {
-                org.json.JSONObject p = new org.json.JSONObject();
+            for (String id : Control.ALL) {
+                JSONObject p = new JSONObject();
                 p.put("x", posX(c, id));
                 p.put("y", posY(c, id));
                 p.put("sc", scale(c, id));
                 p.put("al", alpha(c, id));
                 o.put(id, p);
             }
-            org.json.JSONObject t = new org.json.JSONObject();
-            t.put("x", posX(c, ID_TOGGLE));
-            t.put("y", posY(c, ID_TOGGLE));
-            t.put("sc", scale(c, ID_TOGGLE));
-            t.put("al", alpha(c, ID_TOGGLE));
-            o.put(ID_TOGGLE, t);
             float[] cv = curve(c);
             o.put("curve", cv[0] + "," + cv[1] + "," + cv[2] + "," + cv[3] + "," + cv[4]);
             o.put("dz", deadzone(c));
@@ -245,23 +243,15 @@ public final class Prefs {
         }
     }
 
-    /** 从 JSON 恢复布局；返回是否成功（部分字段缺失时跳过该字段）。 */
     public static boolean importLayout(Context c, String json) {
         try {
-            org.json.JSONObject o = new org.json.JSONObject(json);
-            for (String id : CONTROLS) {
+            JSONObject o = new JSONObject(json);
+            for (String id : Control.ALL) {
                 if (!o.has(id)) continue;
-                org.json.JSONObject p = o.getJSONObject(id);
+                JSONObject p = o.getJSONObject(id);
                 setPos(c, id, (float) p.optDouble("x", defX(id)), (float) p.optDouble("y", defY(id)));
                 setScale(c, id, (float) p.optDouble("sc", 1f));
                 setAlpha(c, id, (float) p.optDouble("al", 0.86f));
-            }
-            if (o.has(ID_TOGGLE)) {
-                org.json.JSONObject t = o.getJSONObject(ID_TOGGLE);
-                setPos(c, ID_TOGGLE, (float) t.optDouble("x", defX(ID_TOGGLE)),
-                        (float) t.optDouble("y", defY(ID_TOGGLE)));
-                setScale(c, ID_TOGGLE, (float) t.optDouble("sc", 1f));
-                setAlpha(c, ID_TOGGLE, (float) t.optDouble("al", 0.86f));
             }
             String cv = o.optString("curve", null);
             if (cv != null) {
@@ -277,57 +267,5 @@ public final class Prefs {
         } catch (Throwable t) {
             return false;
         }
-    }
-
-    // ---------- 布局页悬浮面板位置（按屏幕比例记录的位移量） ----------
-
-    public static float barX(Context c) { return sp(c).getFloat("bar_x", 0f); }
-    public static float barY(Context c) { return sp(c).getFloat("bar_y", 0f); }
-
-    public static void setBarPos(Context c, float x, float y) {
-        sp(c).edit().putFloat("bar_x", x).putFloat("bar_y", y).apply();
-    }
-
-    // ---------- 选中项 / 运行状态 / 令牌 ----------
-
-    public static String selected(Context c) {
-        String s = sp(c).getString("sel", ID_STEER);
-        for (String id : ADJUSTABLE) if (id.equals(s)) return s;
-        return ID_STEER;
-    }
-
-    public static void setSelected(Context c, String id) {
-        sp(c).edit().putString("sel", id).apply();
-    }
-
-    // ---------- 触摸原始坐标映射（8 种候选里的哪一个，-1=尚未校准） ----------
-
-    public static int touchHyp(Context c) {
-        int v = sp(c).getInt("touch_hyp", -1);
-        return (v >= 0 && v < 8) ? v : -1;
-    }
-
-    public static void setTouchHyp(Context c, int hyp) {
-        if (hyp < 0 || hyp >= 8) return;
-        if (sp(c).getInt("touch_hyp", -1) == hyp) return;
-        sp(c).edit().putInt("touch_hyp", hyp).apply();
-    }
-
-    public static boolean shouldRun(Context c) {
-        return sp(c).getBoolean("should_run", false);
-    }
-
-    public static void setShouldRun(Context c, boolean v) {
-        sp(c).edit().putBoolean("should_run", v).apply();
-    }
-
-    public static String token(Context c) {
-        SharedPreferences p = sp(c);
-        String t = p.getString("token", null);
-        if (t == null || t.isEmpty()) {
-            t = UUID.randomUUID().toString().replace("-", "");
-            p.edit().putString("token", t).commit();
-        }
-        return t;
     }
 }

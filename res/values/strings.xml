@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="a11y_desc">用于显示 A9摇杆的悬浮按键。以无障碍悬浮窗绘制控件，避免被系统识别为第三方小窗而影响游戏画面色彩。本服务不读取屏幕内容。</string>
+    <string name="a11y_desc">用于显示 A9摇杆的悬浮按键。本服务不读取屏幕内容，也不记录任何操作。</string>
 </resources>

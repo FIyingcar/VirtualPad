@@ -84,7 +84,7 @@ public class CurveView extends View {
         for (int i = 0; i <= 80; i++) {
             float t = i / 80f;
             float r = deadzone + t * (1f - deadzone);
-            float y = Prefs.evalCurve(pts, deadzone, r);
+            float y = Curve.eval(pts, deadzone, r);
             path.lineTo(chart.left + cw * r, chart.bottom - ch * y);
         }
         cv.drawPath(path, pt);

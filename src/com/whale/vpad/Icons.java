@@ -8,30 +8,14 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 
 /**
- * 全屏悬浮层的自绘工具：所有控件绘制均为静态函数，由 PadOverlayView 统一调用。
+ * 控件图标的绘制（全部是静态方法，由 ControlView 调用）。
  * 无彩色设计：暗底 + 细白线，按下反白。
  */
-public final class PadViews {
-    private PadViews() {}
+public final class Icons {
+    private Icons() {}
 
-    public interface ButtonListener {
-        void onButton(int bit, boolean down);
-    }
-
-    public interface StickListener {
-        /** 输出值：x/y ∈ [-1, 1]（已过死区与曲线）。 */
-        void onStick(float x, float y);
-    }
-
-    public interface AxisListener {
-        void onAxis(float x, float y);
-    }
-
-    // ---------------------------------------------------------------- 通用
-
-    /** 编辑模式下被选中控件外圈的琥珀色虚线。 */
-    public static void drawSelection(Canvas cv, Paint pt, float l, float t, float r, float b, boolean on, float d) {
-        if (!on) return;
+    /** 布局页选中框：琥珀色虚线。 */
+    public static void drawSelection(Canvas cv, Paint pt, float l, float t, float r, float b, float d) {
         float inset = 2.5f * d;
         RectF rf = new RectF(l + inset, t + inset, r - inset, b - inset);
         float rad = Math.min(r - l, b - t) * 0.14f;
@@ -39,16 +23,13 @@ public final class PadViews {
         pt.setStyle(Paint.Style.STROKE);
         pt.setStrokeWidth(2.2f * d);
         pt.setColor(Ui.AMBER);
-        android.graphics.DashPathEffect de = new android.graphics.DashPathEffect(new float[]{7f * d, 5f * d}, 0f);
-        pt.setPathEffect(de);
+        pt.setPathEffect(new android.graphics.DashPathEffect(new float[]{7f * d, 5f * d}, 0f));
         cv.drawRoundRect(rf, rad, rad, pt);
         pt.setPathEffect(null);
     }
 
-    // ---------------------------------------------------------------- 转向摇杆
-
     /** 转向摇杆：底盘 + 外圈 + 十字 + 摇杆帽。 */
-    public static void drawStick(Canvas cv, Paint pt, Paint knob, float cx, float cy, float r,
+    public static void drawSteer(Canvas cv, Paint pt, Paint knob, float cx, float cy, float r,
                                  float knobX, float knobY, float d) {
         pt.setShader(null);
         pt.setStyle(Paint.Style.FILL);
@@ -77,7 +58,7 @@ public final class PadViews {
     }
 
     /** 表情键：暗底圆 + 笑脸（两点眼 + 微笑弧线）。 */
-    public static void drawSmiley(Canvas cv, Paint pt, float cx, float cy, float r, boolean pressed, float d) {
+    public static void drawEmo(Canvas cv, Paint pt, float cx, float cy, float r, boolean pressed, float d) {
         pt.setShader(null);
         pt.setStyle(Paint.Style.FILL);
         pt.setColor(pressed ? 0xF2F4F8FB : 0x66101822);
@@ -103,35 +84,8 @@ public final class PadViews {
         pt.setStrokeCap(Paint.Cap.BUTT);
     }
 
-    /** 表情键激活态（按住变迷你摇杆）。 */
-    public static void drawEmoStick(Canvas cv, Paint pt, float cx, float cy, float r,
-                                    float knobX, float knobY, float d) {
-        pt.setShader(null);
-        pt.setStyle(Paint.Style.FILL);
-        pt.setColor(0x66F4F8FB);
-        cv.drawCircle(cx, cy, r * 0.96f, pt);
-        pt.setStyle(Paint.Style.STROKE);
-        pt.setStrokeWidth(Math.max(1.5f, 1.8f * d));
-        pt.setColor(0xFFF4F8FB);
-        cv.drawCircle(cx, cy, r * 0.96f - pt.getStrokeWidth() / 2f, pt);
-        pt.setStrokeWidth(Math.max(1f, 1.1f * d));
-        pt.setColor(0x99F4F8FB);
-        cv.drawCircle(cx, cy, r * 0.5f, pt);
-        cv.drawLine(cx - r * 0.8f, cy, cx + r * 0.8f, cy, pt);
-        cv.drawLine(cx, cy - r * 0.8f, cx, cy + r * 0.8f, pt);
-        pt.setStyle(Paint.Style.FILL);
-        pt.setColor(0xFFF4F8FB);
-        cv.drawCircle(cx + knobX, cy + knobY, r * 0.30f, pt);
-        pt.setStyle(Paint.Style.STROKE);
-        pt.setStrokeWidth(Math.max(1.5f, 1.6f * d));
-        pt.setColor(0xFF8A99A8);
-        cv.drawCircle(cx + knobX, cy + knobY, r * 0.30f, pt);
-    }
-
-    // ---------------------------------------------------------------- 单色按键
-
     /** 氮气气瓶：圆形底 + 竖直气瓶（瓶身胶囊、顶部阀杆 + 两道环带）。 */
-    public static void drawBottle(Canvas cv, Paint pt, float cx, float cy, float r, boolean pressed, float d) {
+    public static void drawNitro(Canvas cv, Paint pt, float cx, float cy, float r, boolean pressed, float d) {
         pt.setShader(null);
         pt.setStyle(Paint.Style.FILL);
         pt.setColor(pressed ? 0xF2F4F8FB : 0x66101822);
@@ -160,7 +114,7 @@ public final class PadViews {
     }
 
     /** 漂移刹车板：圆形底 + 宽扁圆角踏板 + 防滑竖纹。 */
-    public static void drawBrake(Canvas cv, Paint pt, float cx, float cy, float r, boolean pressed, float d) {
+    public static void drawDrift(Canvas cv, Paint pt, float cx, float cy, float r, boolean pressed, float d) {
         pt.setShader(null);
         pt.setStyle(Paint.Style.FILL);
         pt.setColor(pressed ? 0xF2F4F8FB : 0x66101822);
@@ -185,8 +139,6 @@ public final class PadViews {
         }
         pt.setStrokeCap(Paint.Cap.BUTT);
     }
-
-    // ---------------------------------------------------------------- 显隐按钮（眼睛）
 
     /** 显隐按钮（眼睛）。隐藏状态用高对比样式，保证任何游戏画面上醒目可点。 */
     public static void drawEye(Canvas cv, Paint pt, float cx, float cy, float r, boolean hudHidden, float d) {
