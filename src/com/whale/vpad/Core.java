@@ -138,10 +138,10 @@ public final class Core {
                     app.getContentResolver(),
                     android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         } catch (Throwable t) { /* ignore */ }
-        String me = app.getPackageName() + "/" + VpadA11yService.class.getName();
+        String me = VpadA11yService.selfName();
         if (enabled != null) {
             for (String s : enabled.split(":")) {
-                if (s.trim().equalsIgnoreCase(me)) return false;
+                if (VpadA11yService.isSelf(s)) return false;   // 兼容设置页写入的短名条目
             }
         }
         final String next = (enabled == null || enabled.trim().isEmpty()) ? me : enabled.trim() + ":" + me;

@@ -215,9 +215,11 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
         // 控件只在「游戏前台 + 横屏 + 手柄就绪 + 无障碍悬浮窗可用 + 不在编辑」时出现。
         // 手柄没就绪时不显示：显示了也按不出东西，还挡住游戏自己的触控。
-        // 无障碍没绑定时不显示也不回落普通悬浮窗（会白雾），同时低频尝试把它拉起来。
+        // 无障碍没绑定时不显示也不回落普通悬浮窗（会白雾），同时低频尝试把它拉回来。
         boolean a11yUp = VpadA11yService.inst != null;
-        if (gameFg && !a11yUp) {
+        if (!a11yUp) {
+            // 不限前台：系统可能把无障碍服务标成 Crashed（开关还显示开着但不再绑定），
+            // 先删后加重写启用列表是唯一能清掉该标记并让它重新绑定的办法，要一直试到回来。
             long now = SystemClock.uptimeMillis();
             if (now - a11yKickAt > 8000) { a11yKickAt = now; kickA11y(); }
         }
@@ -270,14 +272,14 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
         try {
             String cur = Settings.Secure.getString(getContentResolver(),
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-            String me = getPackageName() + "/" + VpadA11yService.class.getName();
+            String me = VpadA11yService.selfName();
             boolean listed = false;
             StringBuilder without = new StringBuilder();
             if (cur != null) {
                 for (String s : cur.split(":")) {
                     String t = s.trim();
                     if (t.isEmpty()) continue;
-                    if (t.equalsIgnoreCase(me)) { listed = true; continue; }
+                    if (VpadA11yService.isSelf(t)) { listed = true; continue; }
                     if (without.length() > 0) without.append(':');
                     without.append(t);
                 }

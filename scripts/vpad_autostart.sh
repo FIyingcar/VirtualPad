@@ -12,8 +12,10 @@ RELOAD=/data/adb/modules/whale_tidal/run/reload
 
 ensure_a11y() {
   cur=$(settings get secure enabled_accessibility_services 2>/dev/null)
+  # ColorOS 设置页开关写入的条目可能是短名（com.whale.vpad/.VpadA11yService），两种都要认，
+  # 否则会被判成「没启用」再追加全名，列表里就出现重复条目。
   case "$cur" in
-    *"$A11Y"*) ;;
+    *"com.whale.vpad/com.whale.vpad.VpadA11yService"*|*"com.whale.vpad/.VpadA11yService"*) ;;
     "null"|"") settings put secure enabled_accessibility_services "$A11Y" >/dev/null 2>&1 ;;
     *)         settings put secure enabled_accessibility_services "$cur:$A11Y" >/dev/null 2>&1 ;;
   esac

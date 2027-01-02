@@ -398,9 +398,8 @@ public class MainActivity extends Activity {
             String enabled = Settings.Secure.getString(getContentResolver(),
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
             if (enabled != null) {
-                String me = getPackageName() + "/" + VpadA11yService.class.getName();
                 for (String s : enabled.split(":")) {
-                    if (s.trim().equalsIgnoreCase(me)) return true;
+                    if (VpadA11yService.isSelf(s)) return true;
                 }
             }
         } catch (Throwable ignored) { }
