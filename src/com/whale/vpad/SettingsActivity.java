@@ -74,13 +74,22 @@ public class SettingsActivity extends Activity {
         }
     };
 
+    /** 状态栏高度（像素）；ColorOS 横屏也可能保留状态栏，面板不许钻到它下面。 */
+    private int statusBarPx() {
+        try {
+            int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (id > 0) return getResources().getDimensionPixelSize(id);
+        } catch (Throwable ignored) { }
+        return 0;
+    }
+
     /** 把面板移到 (tx, ty) 并夹在屏幕内。 */
     private void applyBarPos(float tx, float ty) {
         if (topRef == null || rootRef == null) return;
         int rw = rootRef.getWidth(), rh = rootRef.getHeight();
         if (rw <= 0 || rh <= 0 || topRef.getWidth() <= 0) return;
         float minX = -topRef.getLeft(), maxX = rw - topRef.getWidth() - topRef.getLeft();
-        float minY = -topRef.getTop(), maxY = rh - topRef.getHeight() - topRef.getTop();
+        float minY = -topRef.getTop() + statusBarPx(), maxY = rh - topRef.getHeight() - topRef.getTop();
         if (tx < minX) tx = minX;
         if (tx > maxX) tx = maxX;
         if (ty < minY) ty = minY;
