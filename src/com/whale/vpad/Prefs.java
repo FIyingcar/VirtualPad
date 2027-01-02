@@ -212,11 +212,15 @@ public final class Prefs {
 
     /**
      * 物理触摸屏原始坐标 → 屏幕坐标的方向编号（0..7，见 PadEngine.map）。
-     * 固定值，不再运行时自动改：本机横屏恒为 0，历史上自动校准两次把 1 投了出来导致整片控件错位。
+     *
+     * 正常路径由 {@code OverlayService.hypForRotation} 按当前屏幕旋转自动决定（ROTATION_90 → 1，
+     * ROTATION_270 → 2）；这里只作为取不到旋转时的兜底。
+     * 2027-01-02 实测纠正：本机横屏 ROTATION_90 下真实手指 raw(701,4954) 落在屏幕(1230,545)，
+     * 即 y = 1-u（hyp=1）。旧注释“本机横屏恒为 0”是错的，此前一直用 0 导致手指与控件错位。
      */
     public static int touchHyp(Context c) {
-        int v = sp(c).getInt("touch_hyp", 0);
-        if (v < 0 || v > 7) v = 0;
+        int v = sp(c).getInt("touch_hyp", 1);
+        if (v < 0 || v > 7) v = 1;
         return v;
     }
 

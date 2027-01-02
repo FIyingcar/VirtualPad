@@ -24,6 +24,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.Surface;
 import android.view.WindowManager;
 
 import java.util.ArrayList;
@@ -77,6 +78,8 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
     private boolean built = false;
     private boolean destroyed = false;
+    /** 建窗时屏幕的旋转方向；横屏 90↔270 翻转后坐标轴方向会反过来，必须跟着重建引擎。 */
+    private int builtRot = -1;
 
     // 显示条件防抖：连续 2 次巡检一致才真正切换，避免切页/旋转的瞬间反复建窗造成闪烁
     private boolean showTarget = false;
@@ -223,9 +226,33 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
 
         if (showTarget) {
             if (!built) buildOverlay();
+            else if (builtRot != currentRotation()) {   // 手机横过来了另一头：坐标轴反向，重建
+                destroyOverlay();
+                buildOverlay();
+            }
         } else if (built) {
             destroyOverlay();
         }
+    }
+
+    private int currentRotation() {
+        try {
+            return ((WindowManager) getSystemService(WINDOW_SERVICE)).getDefaultDisplay().getRotation();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * 物理触摸屏原始坐标 → 屏幕坐标的映射编号（见 PadEngine.map），按当前屏幕旋转方向取：
+     *   ROTATION_90  (rotation=1): x=v, y=1-u   —— 实测本机：手指按屏幕(1230,545) 时 raw=(701,4954)
+     *   ROTATION_270 (rotation=3): x=1-v, y=u
+     * 竖屏/异常旋转时退回存档值。
+     */
+    private int hypForRotation(int rot) {
+        if (rot == Surface.ROTATION_90) return 1;
+        if (rot == Surface.ROTATION_270) return 2;
+        return Prefs.touchHyp(this);
     }
 
     private boolean isLandscape() {
@@ -329,8 +356,10 @@ public class OverlayService extends Service implements SharedPreferences.OnShare
             }
             @Override public void buzz() { vibrate(); }
         };
+        int rot = currentRotation();
+        builtRot = rot;
         PadEngine e = new PadEngine(out, inputH, Prefs.curve(this), Prefs.deadzone(this),
-                sz[0], sz[1], Prefs.touchHyp(this));
+                sz[0], sz[1], hypForRotation(rot));
 
         for (String id : Control.ALL) {
             if (hidden && !Control.TOGGLE.equals(id)) continue;
